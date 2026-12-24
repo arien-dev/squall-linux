@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { AppSnapshot, BootstrapState, SupportTicket } from '../../shared/types';
 import { Avatar, Icon, Modal, Toggle, formatBytes, formatDateTime } from './ui';
+import { setLanguage, t } from '../i18n';
 
 const CHAT_THEMES = [
   { value: 'default', label: 'Standard' },
@@ -24,7 +25,8 @@ export function SettingsPanel({
   onRestartOnboarding,
   onClose,
   onOpenAdmin,
-  onSwitchAccount
+  onSwitchAccount,
+  initialSection
 }: {
   snapshot: AppSnapshot;
   boot: BootstrapState;
@@ -35,8 +37,9 @@ export function SettingsPanel({
   onClose: () => void;
   onOpenAdmin: () => void;
   onSwitchAccount: () => Promise<void>;
+  initialSection?: string;
 }) {
-  const [section, setSection] = useState<string>('lock');
+  const [section, setSection] = useState<string>(initialSection || 'lock');
   const s = snapshot.settings;
   const [passCurrent, setPassCurrent] = useState('');
   const [passNew, setPassNew] = useState('');
@@ -211,143 +214,149 @@ export function SettingsPanel({
   ];
 
   return (
-    <Modal title="Einstellungen" onClose={onClose} width={760}>
+    <Modal title={initialSection === 'profile' ? t('Profil-Einstellungen') : t('App-Einstellungen')} onClose={onClose} width={820}>
       <div className="settings-layout">
         <nav className="settings-nav">
           {sections.map((sec) => (
-            <button key={sec.key} className={`settings-nav-btn ${section === sec.key ? 'active' : ''}`} onClick={() => setSection(sec.key)}>{sec.label}</button>
+            <button key={sec.key} className={`settings-nav-btn ${section === sec.key ? 'active' : ''}`} onClick={() => setSection(sec.key)}>{t(sec.label)}</button>
           ))}
         </nav>
         <div className="settings-content">
           {section === 'lock' && (
             <>
-              <h3>App-Sperre</h3>
+              <h3>{t('App-Sperre')}</h3>
               <div className="settings-card">
-                <strong>App-Passcode ändern</strong>
-                <p className="muted small">Der Vault-DEK bleibt erhalten; nur der Passcode-Wrap wird neu erzeugt.</p>
+                <strong>{t('App-Passcode ändern')}</strong>
+                <p className="muted small">{t('Der Vault-DEK bleibt erhalten; nur der Passcode-Wrap wird neu erzeugt.')}</p>
                 <input type="password" value={passCurrent} onChange={(e) => setPassCurrent(e.target.value)} placeholder="Aktueller App-Passcode" autoComplete="current-password" />
                 <input type="password" value={passNew} onChange={(e) => setPassNew(e.target.value)} placeholder="Neuer App-Passcode (min. 8 Zeichen)" autoComplete="new-password" />
                 <input type="password" value={passNew2} onChange={(e) => setPassNew2(e.target.value)} placeholder="Neuer App-Passcode wiederholen" autoComplete="new-password" />
-                <button className="btn small primary" disabled={busy} onClick={() => void changePasscode()}>Passcode ändern</button>
+                <button className="btn small primary" disabled={busy} onClick={() => void changePasscode()}>{t('Passcode ändern')}</button>
               </div>
               <div className="settings-card">
-                <strong>Kontopasswort-Wrap aktualisieren</strong>
-                <p className="muted small">Falls das Kontopasswort außerhalb der App geändert wurde oder der Wrap veraltet ist. Das Passwort wird nicht gespeichert; bei Fehler bleibt der alte Wrap erhalten.</p>
+                <strong>{t('Kontopasswort-Wrap aktualisieren')}</strong>
+                <p className="muted small">{t('Falls das Kontopasswort außerhalb der App geändert wurde oder der Wrap veraltet ist. Das Passwort wird nicht gespeichert; bei Fehler bleibt der alte Wrap erhalten.')}</p>
                 <input value={wrapIdentifier} onChange={(e) => setWrapIdentifier(e.target.value)} placeholder="Nutzername oder Haupt-ID" autoComplete="username" />
                 <input type="password" value={wrapPassword} onChange={(e) => setWrapPassword(e.target.value)} placeholder="Aktuelles Kontopasswort" autoComplete="current-password" />
-                <button className="btn small primary" disabled={busy} onClick={() => void updateAccountWrap()}>Kontopasswort-Wrap aktualisieren</button>
+                <button className="btn small primary" disabled={busy} onClick={() => void updateAccountWrap()}>{t('Kontopasswort-Wrap aktualisieren')}</button>
               </div>
               <div className="settings-card">
-                <strong>Schnellentsperrung über Systemschlüsselbund</strong>
+                <strong>{t('Schnellentsperrung über Systemschlüsselbund')}</strong>
                 {snapshot.keyringAvailable ? (
-                  <Toggle checked={snapshot.keyringEnabled} disabled={busy} onChange={(v) => void toggleKeyring(v)} label="Systemschlüsselbund verwenden (Secret Service)" />
+                  <Toggle checked={snapshot.keyringEnabled} disabled={busy} onChange={(v) => void toggleKeyring(v)} label={t('Systemschlüsselbund verwenden (Secret Service)')} />
                 ) : (
-                  <p className="muted small">Nicht verfügbar: Auf diesem System gibt es keinen sicheren Secret Service (oder nur den unsicheren basic_text-Speicher). Der App-Passcode ist erforderlich.</p>
+                  <p className="muted small">{t('Nicht verfügbar: Auf diesem System gibt es keinen sicheren Secret Service (oder nur den unsicheren basic_text-Speicher). Der App-Passcode ist erforderlich.')}</p>
                 )}
-                <p className="muted small">Wenn der Schlüsselbund zurückgesetzt wird, bleibt der Passcode-Fallback bestehen; die Schnellentsperrung kann danach neu aktiviert werden.</p>
+                <p className="muted small">{t('Wenn der Schlüsselbund zurückgesetzt wird, bleibt der Passcode-Fallback bestehen; die Schnellentsperrung kann danach neu aktiviert werden.')}</p>
               </div>
               <div className="settings-card">
-                <strong>Automatisch sperren nach Inaktivität</strong>
+                <strong>{t('Automatisch sperren nach Inaktivität')}</strong>
                 <select value={s.autoLockMinutes} onChange={(e) => void updateSetting({ autoLockMinutes: Number(e.target.value) }, 'Automatische Sperre gespeichert.')}>
-                  <option value={0}>Aus (Standard)</option>
-                  <option value={5}>5 Minuten</option>
-                  <option value={15}>15 Minuten</option>
-                  <option value={30}>30 Minuten</option>
-                  <option value={60}>60 Minuten</option>
+                  <option value={0}>{t('Aus (Standard)')}</option>
+                  <option value={5}>{t('5 Minuten')}</option>
+                  <option value={15}>{t('15 Minuten')}</option>
+                  <option value={30}>{t('30 Minuten')}</option>
+                  <option value={60}>{t('60 Minuten')}</option>
                 </select>
-                {s.autoLockMinutes > 0 && <div className="warning-box">Hinweis: Nach dem Autolock sind keine Hintergrundanrufe und keine Benachrichtigungen mehr möglich, bis du wieder entsperrst. Die System-Bildschirmsperre ist davon unabhängig.</div>}
+                {s.autoLockMinutes > 0 && <div className="warning-box">{t('Hinweis: Nach dem Autolock sind keine Hintergrundanrufe und keine Benachrichtigungen mehr möglich, bis du wieder entsperrst. Die System-Bildschirmsperre ist davon unabhängig.')}</div>}
               </div>
             </>
           )}
 
           {section === 'background' && (
             <>
-              <h3>Hintergrund</h3>
+              <h3>{t('Hintergrund')}</h3>
               <div className="settings-card">
                 <Toggle
                   checked={s.closeToTray}
                   onChange={(v) => void updateSetting({ closeToTray: v }, v ? 'Schließen in den Tray aktiviert.' : 'Schließen beendet die App.')}
-                  label="Beim Schließen in den Tray (Fenster bleibt im Hintergrund aktiv)"
+                  label={t('Beim Schließen in den Tray (Fenster bleibt im Hintergrund aktiv)')}
                 />
-                <p className="muted small">Voraussetzung für Anrufe und Benachrichtigungen bei geschlossenem Fenster: Der Prozess läuft weiter und der Vault ist entsperrt. Ohne Tray-Unterstützung (z. B. GNOME ohne AppIndicator) beendet Schließen die App. „Beenden“ im Tray beendet alles.</p>
+                <p className="muted small">{t('Voraussetzung für Anrufe und Benachrichtigungen bei geschlossenem Fenster: Der Prozess läuft weiter und der Vault ist entsperrt. Ohne Tray-Unterstützung (z. B. GNOME ohne AppIndicator) beendet Schließen die App. „Beenden“ im Tray beendet alles.')}</p>
               </div>
               <div className="settings-card">
                 <Toggle
                   checked={s.autoStart}
                   disabled={!snapshot.packaged}
                   onChange={(v) => void toggleAutoStart(v)}
-                  label="Beim Anmelden automatisch starten"
+                  label={t('Beim Anmelden automatisch starten')}
                 />
                 {!snapshot.packaged && <p className="muted small">Nur in der paketierten AppImage verfügbar.</p>}
                 <Toggle
                   checked={s.autoUnlock}
                   disabled={!snapshot.keyringEnabled || !snapshot.keyringAvailable}
                   onChange={(v) => void toggleAutoUnlock(v)}
-                  label="Beim Anmelden automatisch entsperren (nur mit aktiver Schnellentsperrung)"
+                  label={t('Beim Anmelden automatisch entsperren (nur mit aktiver Schnellentsperrung)')}
                 />
-                <p className="muted small">Autostart startet die App mit --hidden. Ohne aktive Schnellentsperrung bleibt sie gesperrt, zeigt den Lock-Screen und empfängt nichts. Wird die AppImage verschoben/umbenannt, aktualisiert ein manueller Start den Autostart-Pfad.</p>
+                <p className="muted small">{t('Autostart startet die App mit --hidden. Ohne aktive Schnellentsperrung bleibt sie gesperrt, zeigt den Lock-Screen und empfängt nichts. Wird die AppImage verschoben/umbenannt, aktualisiert ein manueller Start den Autostart-Pfad.')}</p>
               </div>
               <div className="settings-card">
-                <strong>Grenzen</strong>
-                <p className="muted small">Ist die App beendet, abgestürzt oder der Vault gesperrt, gibt es keine Benachrichtigungen und keine Anrufe. Es gibt keinen Linux-Push-Kanal, der einen beendeten Prozess weckt. Unter Wayland können Compositor-Regeln Fokus/Always-on-top einschränken; Do Not Disturb und fehlende Benachrichtigungsdienste werden respektiert.</p>
+                <strong>{t('Grenzen')}</strong>
+                <p className="muted small">{t('Ist die App beendet, abgestürzt oder der Vault gesperrt, gibt es keine Benachrichtigungen und keine Anrufe. Es gibt keinen Linux-Push-Kanal, der einen beendeten Prozess weckt. Unter Wayland können Compositor-Regeln Fokus/Always-on-top einschränken; Do Not Disturb und fehlende Benachrichtigungsdienste werden respektiert.')}</p>
               </div>
             </>
           )}
 
           {section === 'profile' && (
             <>
-              <h3>Profil</h3>
+              <h3>{t('Profil')}</h3>
               <div className="settings-card">
                 <div className="row-gap">
                   <Avatar name={snapshot.profile.display_name || snapshot.profile.username || snapshot.user.username} url={avatarUrl || snapshot.profile.avatar_url} size={48} />
                   <div><strong>{snapshot.user.username}</strong><div className="muted small">Haupt-ID: {snapshot.user.main_number}</div></div>
                 </div>
-                <label className="field"><span>Anzeigename</span><input value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={60} /></label>
-                <label className="field"><span>Bio</span><input value={bio} onChange={(e) => setBio(e.target.value)} maxLength={160} /></label>
-                <label className="field"><span>Avatar-URL (http/https)</span><input value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} maxLength={1000} placeholder="https://…" /></label>
-                <button className="btn small primary" disabled={busy} onClick={() => void saveProfile()}>Profil speichern</button>
+                <label className="field"><span>{t('Anzeigename')}</span><input value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={60} /></label>
+                <label className="field"><span>{t('Bio')}</span><input value={bio} onChange={(e) => setBio(e.target.value)} maxLength={160} /></label>
+                <label className="field"><span>{t('Avatar-URL (http/https)')}</span><input value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} maxLength={1000} placeholder="https://…" /></label>
+                <button className="btn small primary" disabled={busy} onClick={() => void saveProfile()}>{t('Profil speichern')}</button>
               </div>
               <div className="settings-card">
-                <Toggle checked={!!snapshot.profile.share_profile} onChange={(v) => void updateProfileField({ share_profile: v })} label="Profilname & Bild teilen" />
-                <Toggle checked={!!snapshot.profile.read_receipts_enabled} onChange={(v) => void updateProfileField({ read_receipts_enabled: v })} label="Lesebestätigungen senden und anzeigen" />
-                <p className="muted small">Ist „Lesebestätigungen“ aus, sendest du keine Lesebestätigungen und siehst keine von anderen.</p>
+                <Toggle checked={!!snapshot.profile.share_profile} onChange={(v) => void updateProfileField({ share_profile: v })} label={t('Profilname & Bild teilen')} />
+                <Toggle checked={!!snapshot.profile.read_receipts_enabled} onChange={(v) => void updateProfileField({ read_receipts_enabled: v })} label={t('Lesebestätigungen senden und anzeigen')} />
+                <p className="muted small">{t('Ist „Lesebestätigungen“ aus, sendest du keine Lesebestätigungen und siehst keine von anderen.')}</p>
               </div>
             </>
           )}
 
           {section === 'appearance' && (
             <>
-              <h3>Darstellung</h3>
+              <h3>{t('Darstellung')}</h3>
               <div className="settings-card">
-                <label className="field"><span>Design</span>
+                <label className="field"><span>{t('Design')}</span>
                   <select value={s.theme} onChange={(e) => void updateSetting({ theme: e.target.value })}>
-                    <option value="system">System</option>
-                    <option value="light">Hell</option>
-                    <option value="dark">Dunkel</option>
+                    <option value="system">{t('System')}</option>
+                    <option value="light">{t('Hell')}</option>
+                    <option value="dark">{t('Dunkel')}</option>
                   </select>
                 </label>
-                <label className="field"><span>Chat-Schriftgröße: {s.fontSize} px</span>
+                <label className="field"><span>{t('Sprache')}</span>
+                  <select value={s.language} onChange={(e) => { setLanguage(e.target.value); void updateSetting({ language: e.target.value }, 'Sprache gespeichert.'); }}>
+                    <option value="de">Deutsch</option>
+                    <option value="en">English</option>
+                  </select>
+                </label>
+                <label className="field"><span>{t('Chat-Schriftgröße')}: {s.fontSize} px</span>
                   <input type="range" min={12} max={22} step={0.5} value={s.fontSize} onChange={(e) => void updateSetting({ fontSize: Number(e.target.value) })} />
                 </label>
-                <label className="field"><span>Blasengröße: {s.bubbleSize} %</span>
+                <label className="field"><span>{t('Blasengröße')}: {s.bubbleSize} %</span>
                   <input type="range" min={50} max={88} step={1} value={s.bubbleSize} onChange={(e) => void updateSetting({ bubbleSize: Number(e.target.value) })} />
                 </label>
-                <label className="field"><span>Chat-Theme</span>
+                <label className="field"><span>{t('Chat-Theme')}</span>
                   <select value={s.chatTheme} onChange={(e) => void updateSetting({ chatTheme: e.target.value })}>
                     {CHAT_THEMES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                   </select>
                 </label>
                 <div className="field">
-                  <span>Eigene Blasenfarbe</span>
+                  <span>{t('Eigene Blasenfarbe')}</span>
                   <div className="row-gap">
                     <input type="color" value={/^#[0-9a-fA-F]{6}$/.test(s.bubbleColor) ? s.bubbleColor : '#007aff'} onChange={(e) => void updateSetting({ bubbleColor: e.target.value })} aria-label="Eigene Blasenfarbe" />
                     <code>{s.bubbleColor || 'Standard'}</code>
-                    <button className="btn small secondary" onClick={() => void updateSetting({ bubbleColor: '' }, 'Blasenfarbe zurückgesetzt.')}>Zurücksetzen</button>
+                    <button className="btn small secondary" onClick={() => void updateSetting({ bubbleColor: '' }, 'Blasenfarbe zurückgesetzt.')}>{t('Zurücksetzen')}</button>
                   </div>
                 </div>
                 <div className="chat-preview">
-                  <div className="bubble">So sehen Nachrichten aus.</div>
-                  <div className="bubble own">Das ist deine eigene Blase.</div>
+                  <div className="bubble">{t('So sehen Nachrichten aus.')}</div>
+                  <div className="bubble own">{t('Das ist deine eigene Blase.')}</div>
                 </div>
               </div>
             </>
@@ -355,14 +364,14 @@ export function SettingsPanel({
 
           {section === 'notifications' && (
             <>
-              <h3>Benachrichtigungen</h3>
+              <h3>{t('Benachrichtigungen')}</h3>
               <div className="settings-card">
-                <Toggle checked={s.notificationsEnabled} onChange={(v) => void updateSetting({ notificationsEnabled: v })} label="Benachrichtigungen für neue Nachrichten" />
-                <Toggle checked={s.messagePreview} onChange={(v) => void updateSetting({ messagePreview: v })} label="Nachrichtenvorschau anzeigen (Standard aus)" />
-                <Toggle checked={s.muteMessages} onChange={(v) => void updateSetting({ muteMessages: v })} label="Nachrichten stumm (Tray-Schalter)" />
-                <p className="muted small">Eingehende Anrufe bleiben von diesen Schaltern unabhängig: Sie öffnen weiterhin das Anruffenster und läuten maximal 45 Sekunden. Vorschau nur bei entsperrtem Vault, max. 140 Zeichen. Bei gesperrtem Vault: keine Benachrichtigungen.</p>
+                <Toggle checked={s.notificationsEnabled} onChange={(v) => void updateSetting({ notificationsEnabled: v })} label={t('Benachrichtigungen für neue Nachrichten')} />
+                <Toggle checked={s.messagePreview} onChange={(v) => void updateSetting({ messagePreview: v })} label={t('Nachrichtenvorschau anzeigen (Standard aus)')} />
+                <Toggle checked={s.muteMessages} onChange={(v) => void updateSetting({ muteMessages: v })} label={t('Nachrichten stumm (Tray-Schalter)')} />
+                <p className="muted small">{t('Eingehende Anrufe bleiben von diesen Schaltern unabhängig: Sie öffnen weiterhin das Anruffenster und läuten maximal 45 Sekunden. Vorschau nur bei entsperrtem Vault, max. 140 Zeichen. Bei gesperrtem Vault: keine Benachrichtigungen.')}</p>
                 <div className="row-gap">
-                  <button className="btn small secondary" onClick={() => void testNotification()}>Test-Benachrichtigung</button>
+                  <button className="btn small secondary" onClick={() => void testNotification()}>{t('Test-Benachrichtigung')}</button>
                   <span className="muted small">Status: {boot.notificationsSupported ? 'aktiv (Systemdienst)' : 'vom System nicht unterstützt'}</span>
                 </div>
                 {notifStatus && <div className="status-line">{notifStatus}</div>}
@@ -372,24 +381,24 @@ export function SettingsPanel({
 
           {section === 'security' && (
             <>
-              <h3>Sicherheit</h3>
+              <h3>{t('Sicherheit')}</h3>
               <div className="settings-card">
-                <Toggle checked={s.padding} onChange={(v) => void updateSetting({ padding: v }, 'Nachrichtengröße wird ausgeglichen.')} label="Nachrichtengröße ausgleichen (Padding)" />
-                <Toggle checked={s.watermark} onChange={(v) => void updateSetting({ watermark: v }, 'Wasserzeichen aktualisiert.')} label="Wasserzeichen im Chat und in der Bildansicht" />
-                <p className="muted small">Wasserzeichen wird nicht in gesendete Medien eingebrannt. Padding ist optional (Standard aus) und wird beim Entschlüsseln immer erkannt.</p>
+                <Toggle checked={s.padding} onChange={(v) => void updateSetting({ padding: v }, 'Nachrichtengröße wird ausgeglichen.')} label={t('Nachrichtengröße ausgleichen (Padding)')} />
+                <Toggle checked={s.watermark} onChange={(v) => void updateSetting({ watermark: v }, 'Wasserzeichen aktualisiert.')} label={t('Wasserzeichen im Chat und in der Bildansicht')} />
+                <p className="muted small">{t('Wasserzeichen wird nicht in gesendete Medien eingebrannt. Padding ist optional (Standard aus) und wird beim Entschlüsseln immer erkannt.')}</p>
               </div>
               <div className="settings-card">
-                <strong>Dead-Man's-Switch</strong>
-                <p className="muted small">Prüft die Frist beim Start (vor dem Entsperren) und während der Laufzeit etwa jede Minute. Bei Ablauf werden lokale Daten (Vault, Cache, prefs) gelöscht. Die Frist läuft auch bei beendeter App weiter und greift beim nächsten Start. Kein Server-Wipe. Uhrmanipulation oder manuelles Löschen der Dateien sind nicht abgesichert.</p>
+                <strong>{t('Dead-Man\'s-Switch')}</strong>
+                <p className="muted small">{t('Prüft die Frist beim Start (vor dem Entsperren) und während der Laufzeit etwa jede Minute. Bei Ablauf werden lokale Daten (Vault, Cache, prefs) gelöscht. Die Frist läuft auch bei beendeter App weiter und greift beim nächsten Start. Kein Server-Wipe. Uhrmanipulation oder manuelles Löschen der Dateien sind nicht abgesichert.')}</p>
                 <select value={snapshot.deadman} onChange={(e) => void setDeadman(e.target.value as 'off' | '24h' | '48h' | '7d')}>
-                  <option value="off">Aus (Standard)</option>
+                  <option value="off">{t('Aus (Standard)')}</option>
                   <option value="24h">24 Stunden</option>
                   <option value="48h">48 Stunden</option>
                   <option value="7d">7 Tage</option>
                 </select>
               </div>
               <div className="settings-card">
-                <strong>Panik-Passwort</strong>
+                <strong>{t('Panik-Passwort')}</strong>
                 <p className="muted small">Wird am Lock-Screen unter „Mit Passwort entsperren“ vor dem Kontopasswort-Wrap geprüft. Ein Treffer löscht lokal still alle Daten und zeigt eine generische Fehlermeldung – ohne Server-Aufruf. Ein in der Web-App gesetztes Panik-Passwort gilt hier nicht. Status: {snapshot.panicSet ? 'gesetzt' : 'nicht gesetzt'}.</p>
                 {snapshot.panicSet ? (
                   <>
@@ -405,31 +414,31 @@ export function SettingsPanel({
                 <button className="btn small primary" disabled={busy} onClick={() => void savePanic()}>Panik-Passwort speichern</button>
               </div>
               <div className="settings-card">
-                <strong>Schlüssel-Backup</strong>
-                <p className="muted small">Exportiert nur das bereits mit dem Kontopasswort verschlüsselte encrypted_private_key plus Metadaten (Datei squall-keys-backup-&lt;ID&gt;.json). Kein privates JWK im Klartext, kein Cloud-Upload.</p>
-                <button className="btn small secondary" onClick={() => void backup()}><Icon name="download" size={14} /> Schlüssel-Backup herunterladen</button>
+                <strong>{t('Schlüssel-Backup')}</strong>
+                <p className="muted small">{t('Exportiert nur das bereits mit dem Kontopasswort verschlüsselte encrypted_private_key plus Metadaten (Datei squall-keys-backup-&lt;ID&gt;.json). Kein privates JWK im Klartext, kein Cloud-Upload.')}</p>
+                <button className="btn small secondary" onClick={() => void backup()}><Icon name="download" size={14} /> {t('Schlüssel-Backup herunterladen')}</button>
                 <p className="muted small">Mit Kontopasswort geschützt; Web-App hat keinen Import.</p>
               </div>
               <div className="settings-card">
-                <strong>Einführungstour</strong>
-                <button className="btn small secondary" onClick={onRestartOnboarding}>Einführungstour erneut starten</button>
+                <strong>{t('Einführungstour')}</strong>
+                <button className="btn small secondary" onClick={onRestartOnboarding}>{t('Einführungstour erneut starten')}</button>
               </div>
             </>
           )}
 
           {section === 'admin' && snapshot.profile.is_admin && (
             <>
-              <h3>Admin-Dashboard</h3>
+              <h3>{t('Admin-Dashboard')}</h3>
               <div className="settings-card">
-                <p className="muted small">Nur mit Admin-Konto sichtbar. Enthält Statistiken, Einladungscodes, Banner &amp; System, Nutzer und Support-Tickets.</p>
-                <button className="btn primary" onClick={onOpenAdmin}>Admin-Dashboard öffnen</button>
+                <p className="muted small">{t('Nur mit Admin-Konto sichtbar. Enthält Statistiken, Einladungscodes, Banner &amp; System, Nutzer und Support-Tickets.')}</p>
+                <button className="btn primary" onClick={onOpenAdmin}>{t('Admin-Dashboard öffnen')}</button>
               </div>
             </>
           )}
 
           {section === 'linux' && (
             <>
-              <h3>Linux-Integration</h3>
+              <h3>{t('Linux-Integration')}</h3>
               {snapshot.sandboxDisabled && (
                 <div className="sandbox-warning compact" role="alert">
                   <Icon name="alert" size={16} />
@@ -437,52 +446,52 @@ export function SettingsPanel({
                 </div>
               )}
               <div className="settings-card">
-                <strong>Desktop-Integration &amp; squall://</strong>
-                <p className="muted small">Installiert eine .desktop-Datei samt Icons in ~/.local/share/applications bzw. ~/.local/share/icons und registriert das Schema squall:// (ohne Root). Wird die AppImage verschoben oder umbenannt, Integration erneut ausführen. Entfernen löscht nur die von dieser App geschriebenen Dateien.</p>
+                <strong>{t('Desktop-Integration & squall://')}</strong>
+                <p className="muted small">{t('Installiert eine .desktop-Datei samt Icons in ~/.local/share/applications bzw. ~/.local/share/icons und registriert das Schema squall:// (ohne Root). Wird die AppImage verschoben oder umbenannt, Integration erneut ausführen. Entfernen löscht nur die von dieser App geschriebenen Dateien.')}</p>
                 <div className="row-gap">
-                  <button className="btn small primary" disabled={!snapshot.packaged} onClick={() => void desktopIntegration('install')}>{snapshot.desktopIntegration ? 'Desktop-Integration aktualisieren' : 'Desktop-Integration einrichten'}</button>
-                  {snapshot.desktopIntegration && <button className="btn small secondary" onClick={() => void desktopIntegration('remove')}>Entfernen</button>}
+                  <button className="btn small primary" disabled={!snapshot.packaged} onClick={() => void desktopIntegration('install')}>{snapshot.desktopIntegration ? t('Desktop-Integration aktualisieren') : t('Desktop-Integration einrichten')}</button>
+                  {snapshot.desktopIntegration && <button className="btn small secondary" onClick={() => void desktopIntegration('remove')}>{t('Entfernen')}</button>}
                 </div>
                 {!snapshot.packaged && <p className="muted small">Nur in der paketierten AppImage verfügbar.</p>}
                 <p className="muted small">Unterstützte Links: squall://chat/&lt;Nummer|Nutzername&gt;, squall://action/new-chat, squall://action/settings, squall://action/support, squall://admin/dashboard.</p>
               </div>
               <div className="settings-card">
-                <strong>App-Informationen</strong>
-                <div className="kv-row"><span>Version</span><code>{snapshot.version}</code></div>
-                <div className="kv-row"><span>Plattform</span><code>{snapshot.platform}</code></div>
-                <div className="kv-row"><span>Paketiert (AppImage)</span><code>{snapshot.packaged ? 'ja' : 'nein (Dev)'}</code></div>
-                <div className="kv-row"><span>Sandbox</span><code>{snapshot.sandboxDisabled ? 'deaktiviert' : 'aktiv'}</code></div>
+                <strong>{t('App-Informationen')}</strong>
+                <div className="kv-row"><span>{t('Version')}</span><code>{snapshot.version}</code></div>
+                <div className="kv-row"><span>{t('Plattform')}</span><code>{snapshot.platform}</code></div>
+                <div className="kv-row"><span>{t('Paketiert (AppImage)')}</span><code>{snapshot.packaged ? 'ja' : 'nein (Dev)'}</code></div>
+                <div className="kv-row"><span>{t('Sandbox')}</span><code>{snapshot.sandboxDisabled ? 'deaktiviert' : 'aktiv'}</code></div>
                 <div className="kv-row"><span>Benachrichtigungen</span><code>{boot.notificationsSupported ? 'unterstützt' : 'nicht unterstützt'}</code></div>
-                <p className="muted small">Kein automatisches Update: Neue Version = neue AppImage. Keine Telemetrie, kein Crash-Reporting, keine Cloud-Syncs. Systemabhängigkeiten (Grafik, Audio, Kamera, Benachrichtigungen, Tray/StatusNotifier, Secret Service) kommen vom System.</p>
+                <p className="muted small">{t('Kein automatisches Update: Neue Version = neue AppImage. Keine Telemetrie, kein Crash-Reporting, keine Cloud-Syncs. Systemabhängigkeiten (Grafik, Audio, Kamera, Benachrichtigungen, Tray/StatusNotifier, Secret Service) kommen vom System.')}</p>
               </div>
             </>
           )}
 
           {section === 'account' && (
             <>
-              <h3>Konto</h3>
+              <h3>{t('Konto')}</h3>
               <div className="settings-card">
                 <strong>{snapshot.user.username}</strong>
                 <div className="muted small">Haupt-ID: {snapshot.user.main_number}</div>
                 <div className="row-gap wrap">
-                  <button className="btn small secondary" onClick={() => void window.squall.lock()}><Icon name="lock" size={14} /> Jetzt sperren</button>
-                  <button className="btn small secondary" onClick={() => { if (window.confirm('Abmelden? Lokaler Vault, Cache und Einstellungen werden gelöscht.')) void window.squall.logout(); }}><Icon name="logout" size={14} /> Abmelden</button>
-                  <button className="btn small danger" onClick={() => { if (window.confirm('Notfall-Sperre: Anruf beenden, Schlüssel/Token löschen und alle lokalen Daten löschen?')) void window.squall.emergencyLock(); }}>Notfall-Sperre</button>
-                  <button className="btn small secondary" onClick={() => void onSwitchAccount()}>Konto wechseln</button>
+                  <button className="btn small secondary" onClick={() => void window.squall.lock()}><Icon name="lock" size={14} /> {t('Jetzt sperren')}</button>
+                  <button className="btn small secondary" onClick={() => { if (window.confirm('Abmelden? Lokaler Vault, Cache und Einstellungen werden gelöscht.')) void window.squall.logout(); }}><Icon name="logout" size={14} /> {t('Abmelden')}</button>
+                  <button className="btn small danger" onClick={() => { if (window.confirm('Notfall-Sperre: Anruf beenden, Schlüssel/Token löschen und alle lokalen Daten löschen?')) void window.squall.emergencyLock(); }}>{t('Notfall-Sperre')}</button>
+                  <button className="btn small secondary" onClick={() => void onSwitchAccount()}>{t('Konto wechseln')}</button>
                 </div>
-                <p className="muted small">Abmelden/Notfall-Sperre löscht lokale Daten; das JWT bleibt serverseitig bis zum Ablauf gültig (kein Server-Logout-Endpunkt). Die gespeicherte Kennung bleibt zur Anzeige erhalten; „Konto wechseln“ löscht sie.</p>
+                <p className="muted small">{t('Abmelden/Notfall-Sperre löscht lokale Daten; das JWT bleibt serverseitig bis zum Ablauf gültig (kein Server-Logout-Endpunkt). Die gespeicherte Kennung bleibt zur Anzeige erhalten; „Konto wechseln“ löscht sie.')}</p>
               </div>
               <div className="settings-card">
-                <strong>Konto deaktivieren</strong>
-                <p className="muted small">Deaktiviert das Konto auf dem Server und meldet lokal ab. Kein sofortiges Löschen.</p>
-                <button className="btn small secondary" onClick={() => void deactivate()}>Konto deaktivieren</button>
+                <strong>{t('Konto deaktivieren')}</strong>
+                <p className="muted small">{t('Deaktiviert das Konto auf dem Server und meldet lokal ab. Kein sofortiges Löschen.')}</p>
+                <button className="btn small secondary" onClick={() => void deactivate()}>{t('Konto deaktivieren')}</button>
               </div>
               <div className="settings-card">
-                <strong>Konto unwiderruflich löschen</strong>
-                <p className="muted small">Entfernt D1-Daten des Kontos. R2-Dateien bleiben serverseitig bestehen. Zur Bestätigung eigenen Nutzernamen eingeben: <code>{snapshot.user.username}</code></p>
+                <strong>{t('Konto unwiderruflich löschen')}</strong>
+                <p className="muted small">{t('Entfernt D1-Daten des Kontos. R2-Dateien bleiben serverseitig bestehen. Zur Bestätigung eigenen Nutzernamen eingeben:')} <code>{snapshot.user.username}</code></p>
                 <div className="inline-form">
                   <input value={deleteConfirm} onChange={(e) => setDeleteConfirm(e.target.value)} placeholder={snapshot.user.username} />
-                  <button className="btn small danger" disabled={deleteConfirm !== snapshot.user.username} onClick={() => void deleteAccount()}>Konto löschen</button>
+                  <button className="btn small danger" disabled={deleteConfirm !== snapshot.user.username} onClick={() => void deleteAccount()}>{t('Konto löschen')}</button>
                 </div>
               </div>
             </>
@@ -555,35 +564,35 @@ export function SupportPanel({ snapshot, showToast, refreshSnapshot, onBack }: {
   return (
     <div className="chat-view support-panel">
       <header className="chat-header">
-        <button className="icon-btn back-btn" onClick={onBack} aria-label="Zurück"><Icon name="back" /></button>
+        <button className="icon-btn back-btn" onClick={onBack} aria-label={t('Zurück')}><Icon name="back" /></button>
         <div className="avatar support-avatar"><Icon name="info" size={20} /></div>
         <div className="chat-title">
-          <strong>Offizieller Support</strong>
-          <span className="muted small">Kein E2EE-Chat – erstelle ein Ticket und sieh dir deine Tickets an.</span>
+          <strong>{t('Offizieller Support')}</strong>
+          <span className="muted small">{t('Kein E2EE-Chat – erstelle ein Ticket und sieh dir deine Tickets an.')}</span>
         </div>
       </header>
       <div className="chat-messages support-content">
         <div className="support-grid">
           <form className="settings-card" onSubmit={submit}>
-            <h3>Ticket erstellen</h3>
-            <p className="muted small">Das Systemkonto 11111111 ist kein Chatpartner. Antworten eines Admins erscheinen als normale Ende-zu-Ende-verschlüsselte Direktnachricht von seinem Konto.</p>
-            <label className="field"><span>Betreff (max. 120)</span><input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={120} disabled={busy} /></label>
-            <label className="field"><span>Kategorie</span>
+            <h3>{t('Ticket erstellen')}</h3>
+            <p className="muted small">{t('Das Systemkonto 11111111 ist kein Chatpartner. Antworten eines Admins erscheinen als normale Ende-zu-Ende-verschlüsselte Direktnachricht von seinem Konto.')}</p>
+            <label className="field"><span>{t('Betreff (max. 120)')}</span><input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={120} disabled={busy} /></label>
+            <label className="field"><span>{t('Kategorie')}</span>
               <select value={category} onChange={(e) => setCategory(e.target.value)} disabled={busy}>
-                {CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                {CATEGORIES.map((c) => <option key={c.value} value={c.value}>{t(c.label)}</option>)}
               </select>
             </label>
-            <label className="field"><span>Nachricht (max. 5000)</span><textarea rows={5} value={message} onChange={(e) => setMessage(e.target.value)} maxLength={5000} disabled={busy} /></label>
+            <label className="field"><span>{t('Nachricht (max. 5000)')}</span><textarea rows={5} value={message} onChange={(e) => setMessage(e.target.value)} maxLength={5000} disabled={busy} /></label>
             {error && <div className="status-line error">{error}</div>}
-            {sent && <div className="ok-line"><Icon name="check" size={16} /> Ticket gesendet</div>}
-            <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Wird gesendet…' : 'Ticket senden'}</button>
+            {sent && <div className="ok-line"><Icon name="check" size={16} /> {t('Ticket gesendet')}</div>}
+            <button className="btn primary" type="submit" disabled={busy}>{busy ? t('Wird gesendet…') : t('Ticket senden')}</button>
           </form>
           <div className="settings-card">
             <div className="row-between">
-              <h3>Meine Tickets</h3>
-              <button className="btn small secondary" onClick={() => void loadTickets()}>Aktualisieren</button>
+              <h3>{t('Meine Tickets')}</h3>
+              <button className="btn small secondary" onClick={() => void loadTickets()}>{t('Aktualisieren')}</button>
             </div>
-            {tickets.length === 0 && <div className="muted small">Noch keine Tickets.</div>}
+            {tickets.length === 0 && <div className="muted small">{t('Noch keine Tickets.')}</div>}
             <div className="ticket-list">
               {tickets.map((t) => (
                 <div key={t.id || `${t.subject}-${t.created_at}`} className="ticket-row">

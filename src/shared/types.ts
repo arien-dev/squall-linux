@@ -1,4 +1,5 @@
 export type ThemeMode = 'system' | 'light' | 'dark';
+export type LanguageMode = 'de' | 'en';
 export type ChatTheme = 'default' | 'ocean' | 'violet' | 'rose' | 'sunset' | 'midnight';
 
 export interface PublicSettings {
@@ -64,6 +65,7 @@ export interface BurnerRecord {
 
 export interface ChatDisplaySettings {
   theme: ThemeMode;
+  language: LanguageMode;
   fontSize: number;
   bubbleSize: number;
   chatTheme: ChatTheme;
@@ -229,6 +231,7 @@ export interface AppSnapshot {
   supportTickets?: SupportTicket[];
   deadman: 'off' | '24h' | '48h' | '7d';
   panicSet: boolean;
+  onboarded?: boolean;
 }
 
 export interface SupportTicket {

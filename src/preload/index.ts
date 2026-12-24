@@ -57,6 +57,7 @@ const bridge = {
   sendTyping: (peer: string) => invoke('chat:typing', { peer }),
   saveMedia: (bytes: Uint8Array, defaultName: string) => invoke('chat:saveMedia', { bytes, defaultName }),
   getLinkPreview: (url: string) => invoke('chat:linkPreview', { url }),
+  fetchImage: (url: string) => invoke('media:fetchImage', { url }),
   copyText: (text: string) => invoke('chat:copyText', { text }),
   readClipboardImage: () => invoke('chat:readClipboardImage'),
   stegoEmbedPixels: (peer: string, rgba: Uint8Array, text: string) => invoke('stego:embedPixels', { peer, rgba, text }),

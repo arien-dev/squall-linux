@@ -3,6 +3,7 @@ import type { AppPhase, BootstrapState, ChatSummary, MainEvent, NavRequest } fro
 import type { AppSnapshot } from '../../shared/types';
 import { AuthView, LockScreen, Onboarding, PasscodeSetupView } from '../components/Auth';
 import { Workspace } from '../components/Workspace';
+import { setLanguage, t } from '../i18n';
 import './../styles/app.css';
 
 interface ToastItem { id: number; message: string; error?: boolean }
@@ -21,6 +22,7 @@ export function App() {
   const [reloadTick, setReloadTick] = useState(0);
   const [darkSystem, setDarkSystem] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
   const toastId = useRef(1);
+  if (snapshot) setLanguage(snapshot.settings.language || 'de');
 
   const showToast = useCallback((message: string, error = false) => {
     const id = toastId.current++;
@@ -39,6 +41,7 @@ export function App() {
           setPhase('unlocked');
           const list = await window.squall.getChats();
           setChats(Array.isArray(list) ? list : []);
+          if (!snap.onboarded) setShowOnboarding(true);
           return;
         }
       }
@@ -74,7 +77,7 @@ export function App() {
   const enterUnlocked = useCallback(async (snap: AppSnapshot, onboarding: boolean) => {
     setSnapshot(snap);
     setPhase('unlocked');
-    setShowOnboarding(onboarding);
+    setShowOnboarding(onboarding || !snap.onboarded);
     try {
       const list = await window.squall.getChats();
       setChats(Array.isArray(list) ? list : []);
@@ -162,6 +165,7 @@ export function App() {
 
   // Apply theme / chat display prefs
   useEffect(() => {
+    setLanguage(snapshot?.settings.language || 'de');
     const root = document.documentElement;
     const themeMode = snapshot?.settings.theme || 'system';
     const dark = themeMode === 'dark' || (themeMode === 'system' && darkSystem);
@@ -200,12 +204,32 @@ export function App() {
 
   const onboardingDone = async () => {
     setShowOnboarding(false);
-    try { await window.squall.onboardingComplete(); } catch { /* ignore */ }
+    try {
+      await window.squall.onboardingComplete();
+      await refreshSnapshot();
+    } catch { /* ignore */ }
+  };
+
+  const setOnboardingLanguage = async (language: 'de' | 'en') => {
+    setLanguage(language);
+    try {
+      const res = await window.squall.updateSettings({ language });
+      if (!res.ok) showToast(res.error || t('Einstellung konnte nicht gespeichert werden.'), true);
+      await refreshSnapshot();
+    } catch { /* ignore */ }
+  };
+
+  const setOnboardingTheme = async (theme: 'system' | 'light' | 'dark') => {
+    try {
+      const res = await window.squall.updateSettings({ theme });
+      if (!res.ok) showToast(res.error || t('Einstellung konnte nicht gespeichert werden.'), true);
+      await refreshSnapshot();
+    } catch { /* ignore */ }
   };
 
   const content = useMemo(() => {
     if (phase === 'loading' || !boot) {
-      return <div className="center-screen"><div className="spinner" aria-label="Lade…" /></div>;
+      return <div className="center-screen"><div className="spinner" aria-label={t('Lade…')} /></div>;
     }
     if (phase === 'auth') {
       return <AuthView boot={boot} onNeedsPasscode={handleNeedsPasscode} refreshBoot={refreshBoot} />;
@@ -224,7 +248,7 @@ export function App() {
       return <LockScreen boot={boot} refreshBoot={refreshBoot} onUnlocked={(snap) => { void enterUnlocked(snap, false); }} />;
     }
     if (!snapshot) {
-      return <div className="center-screen"><div className="spinner" aria-label="Lade…" /></div>;
+      return <div className="center-screen"><div className="spinner" aria-label={t('Lade…')} /></div>;
     }
     return (
       <Workspace
@@ -248,11 +272,18 @@ export function App() {
     <>
       {content}
       {showOnboarding && phase === 'unlocked' && (
-        <Onboarding onComplete={() => void onboardingDone()} onSkip={() => void onboardingDone()} />
+        <Onboarding
+          language={snapshot?.settings.language || 'de'}
+          theme={snapshot?.settings.theme || 'system'}
+          onLanguage={(lang) => void setOnboardingLanguage(lang)}
+          onTheme={(theme) => void setOnboardingTheme(theme)}
+          onComplete={() => void onboardingDone()}
+          onSkip={() => void onboardingDone()}
+        />
       )}
       {transfer && (
         <div className="transfer-bar">
-          <span>{transfer.direction === 'upload' ? 'Hochladen' : 'Herunterladen'}: {transfer.name || ''}</span>
+          <span>{transfer.direction === 'upload' ? t('Hochladen') : t('Herunterladen')}: {transfer.name || ''}</span>
           <div className="progress"><div className="progress-fill" style={{ width: `${Math.max(0, Math.min(100, transfer.percent))}%` }} /></div>
           <span>{Math.round(transfer.percent)}%</span>
         </div>

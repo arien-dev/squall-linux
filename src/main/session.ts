@@ -84,6 +84,7 @@ export interface SessionHost {
 export function defaultSettings(): AppSettings {
   return {
     theme: 'system',
+    language: 'de',
     fontSize: 14.5,
     bubbleSize: 65,
     chatTheme: 'default',
@@ -101,9 +102,34 @@ export function defaultSettings(): AppSettings {
   };
 }
 
+export function dedupeContacts(list: ContactRecord[]): ContactRecord[] {
+  const map = new Map<string, ContactRecord>();
+  for (const c of list || []) {
+    if (!c || !c.number) continue;
+    const number = String(c.number).trim();
+    if (!number) continue;
+    const incoming: ContactRecord = { ...c, number };
+    const prev = map.get(number);
+    if (!prev) { map.set(number, incoming); continue; }
+    map.set(number, {
+      ...prev,
+      ...incoming,
+      number,
+      nickname: incoming.nickname || prev.nickname,
+      avatarUrl: incoming.avatarUrl || prev.avatarUrl,
+      displayName: incoming.displayName || prev.displayName,
+      username: incoming.username || prev.username,
+      bio: incoming.bio || prev.bio,
+      pubKeyB64: incoming.pubKeyB64 || prev.pubKeyB64
+    });
+  }
+  return [...map.values()];
+}
+
 function normalizeVaultData(raw: any): VaultData {
   const base = defaultSettings();
   const settings = { ...base, ...(raw?.settings && typeof raw.settings === 'object' ? raw.settings : {}) };
+  if (settings.language !== 'de' && settings.language !== 'en') settings.language = 'de';
   return {
     schema: 1,
     accessToken: String(raw?.accessToken || ''),
@@ -111,7 +137,7 @@ function normalizeVaultData(raw: any): VaultData {
     profile: raw?.profile as ProfileInfo,
     privateJwk: raw?.privateJwk as JsonWebKey,
     publicKeyB64: String(raw?.publicKeyB64 || ''),
-    contacts: Array.isArray(raw?.contacts) ? (raw.contacts as ContactRecord[]) : [],
+    contacts: Array.isArray(raw?.contacts) ? dedupeContacts(raw.contacts as ContactRecord[]) : [],
     hiddenContacts: Array.isArray(raw?.hiddenContacts) ? (raw.hiddenContacts as string[]) : [],
     groups: Array.isArray(raw?.groups) ? (raw.groups as GroupRecord[]) : [],
     verifications: raw?.verifications && typeof raw.verifications === 'object' ? raw.verifications : {},
@@ -217,6 +243,7 @@ export class SquallSession {
   private qrScanTimer: NodeJS.Timeout | null = null;
   private voiceSessionActive = false;
   private linkPreviewCache = new Map<string, { at: number; data: LinkPreviewResult | null }>();
+  private imageCache = new Map<string, { at: number; dataUrl: string }>();
   private fallbackPollTimer: NodeJS.Timeout | null = null;
   private handlingUnauthorized = false;
   private lastAutoLockCheck = 0;
@@ -961,7 +988,7 @@ export class SquallSession {
       user: toViewOnly(this.vaultData.user),
       profile: toViewOnly(this.vaultData.profile),
       settings: toViewOnly(this.vaultData.settings),
-      contacts: toViewOnly(this.vaultData.contacts),
+      contacts: toViewOnly(dedupeContacts(this.vaultData.contacts)),
       groups: toViewOnly(this.vaultData.groups),
       chats: toViewOnly(this.currentChatsCache),
       burners: toViewOnly(this.burners),
@@ -974,7 +1001,8 @@ export class SquallSession {
       keyringEnabled: await this.vault.hasKeyringWrap(),
       desktopIntegration: !!prefs.desktopIntegrationInstalled,
       deadman: safety.deadman.mode,
-      panicSet: !!safety.panicVerifier
+      panicSet: !!safety.panicVerifier,
+      onboarded: !!this.vaultData.onboardedV1
     };
   }
 
@@ -982,6 +1010,7 @@ export class SquallSession {
     if (this.phase !== 'unlocked' || !this.vaultData) return { ok: false, error: 'Vault ist gesperrt.' };
     const s = this.vaultData.settings;
     if (typeof patch.theme === 'string' && ['system', 'light', 'dark'].includes(patch.theme)) s.theme = patch.theme as AppSettings['theme'];
+    if (typeof patch.language === 'string' && ['de', 'en'].includes(patch.language)) s.language = patch.language as AppSettings['language'];
     if (typeof patch.fontSize === 'number' && Number.isFinite(patch.fontSize)) s.fontSize = Math.min(22, Math.max(12, patch.fontSize));
     if (typeof patch.bubbleSize === 'number' && Number.isFinite(patch.bubbleSize)) s.bubbleSize = Math.min(88, Math.max(50, patch.bubbleSize));
     if (typeof patch.chatTheme === 'string' && ['default', 'ocean', 'violet', 'rose', 'sunset', 'midnight'].includes(patch.chatTheme)) {
@@ -1068,6 +1097,7 @@ export class SquallSession {
     if (!this.vaultData) return { ok: false };
     this.vaultData.onboardedV1 = true;
     await this.saveVault();
+    this.host?.emitMain({ type: 'refresh', scope: 'all' });
     return { ok: true };
   }
 
@@ -2685,6 +2715,26 @@ export class SquallSession {
       return { ok: true, text };
     } catch {
       return { ok: true, text: null };
+    }
+  }
+
+  async fetchImage(rawUrl: string): Promise<{ ok: boolean; dataUrl?: string; error?: string }> {
+    const url = validateHttp(String(rawUrl || ''));
+    if (!url) return { ok: false, error: 'Ungültige Bild-URL.' };
+    const cacheKey = url.toString();
+    const cached = this.imageCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 30 * 60 * 1000) return { ok: true, dataUrl: cached.dataUrl };
+    try {
+      const img = await fetchRemoteImage(cacheKey);
+      const dataUrl = `data:${img.contentType};base64,${Buffer.from(img.bytes).toString('base64')}`;
+      if (this.imageCache.size > 120) {
+        const oldest = this.imageCache.keys().next().value;
+        if (oldest) this.imageCache.delete(oldest);
+      }
+      this.imageCache.set(cacheKey, { at: Date.now(), dataUrl });
+      return { ok: true, dataUrl };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'Bild konnte nicht geladen werden.' };
     }
   }
 

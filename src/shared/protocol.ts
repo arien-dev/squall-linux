@@ -128,6 +128,7 @@ export const IPC_SCHEMAS = {
   'chat:typing': z.object({ peer: numberString }),
   'chat:saveMedia': z.object({ bytes: bytesSchema, defaultName: z.string().min(1).max(255) }),
   'chat:linkPreview': z.object({ url: z.string().max(2048) }),
+  'media:fetchImage': z.object({ url: z.string().min(1).max(2048) }),
   'chat:copyText': z.object({ text: z.string().max(100000) }),
   'chat:readClipboardImage': z.undefined().optional(),
   'stego:embedPixels': z.object({ peer: numberString, rgba: bytesSchema, text: z.string().min(1).max(10000) }),
@@ -369,6 +370,7 @@ export interface SquallBridge {
   sendTyping(peer: string): Promise<{ ok: boolean }>;
   saveMedia(bytes: Uint8Array, defaultName: string): Promise<{ ok: boolean; path?: string; error?: string }>;
   getLinkPreview(url: string): Promise<LinkPreviewResult | null>;
+  fetchImage(url: string): Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   copyText(text: string): Promise<{ ok: boolean }>;
   readClipboardImage(): Promise<AttachmentInfo | null>;
   stegoEmbedPixels(peer: string, rgba: Uint8Array, text: string): Promise<{ ok: boolean; rgba?: Uint8Array; error?: string }>;

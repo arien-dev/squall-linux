@@ -70,6 +70,23 @@ jobs:
           name: SQUALL ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
+          body: |
+            ## Änderungen in 3.2.0
+
+            - Mehr Abstand und bessere Lesbarkeit im gesamten Design
+            - Zweisprachige Oberfläche: Deutsch und Englisch auswählbar
+            - Einführungstour beim ersten Start inkl. Sprach- und Design-Auswahl (Hell/Dunkel/System)
+            - Obere Schnellleiste reduziert auf: Neuer Chat, Neue Gruppe, Burner und QR-Code
+            - App-Einstellungen oben neben dem Schloss, Profil-Einstellungen über den eigenen Namen unten
+            - Schneller Hell-/Dunkel-Modus-Wechsel neben dem Schloss
+            - Externe Profilbilder werden zuverlässig und sicher über den Hauptprozess geladen
+            - Kontakte werden dedupliziert und nicht mehr doppelt angezeigt
+            - Eingabefelder haben sichtbare Ränder und besseren Kontrast (z. B. beim Ticket-Erstellen)
+            - Verbindungspunkt neben dem SQUALL-Logo entfernt
+
+            ## Installation
+
+            Die AppImage herunterladen, ausführbar machen (`chmod +x SQUALL-*.AppImage`) und starten. Die SHA-256-Prüfsumme liegt als `.sha256`-Datei bei.
           files: |
             release/*.AppImage
             release/*.sha256

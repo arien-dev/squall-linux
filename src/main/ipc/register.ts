@@ -84,6 +84,7 @@ export function registerIpc(session: SquallSession, deps: IpcDeps): void {
   handle('chat:typing', ({ peer }) => session.sendTyping(peer));
   handle('chat:saveMedia', ({ bytes, defaultName }) => session.saveMedia(bytes, defaultName));
   handle('chat:linkPreview', ({ url }) => session.getLinkPreview(url));
+  handle('media:fetchImage', ({ url }) => session.fetchImage(url));
   handle('chat:copyText', ({ text }) => session.copyText(text));
   handle('chat:readClipboardImage', () => session.readClipboardImage());
   handle('stego:embedPixels', ({ peer, rgba, text }) => session.stegoEmbedPixels(peer, rgba, text));

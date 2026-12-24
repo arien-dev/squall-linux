@@ -15,6 +15,7 @@ import {
 import { AdminPanel, SettingsPanel, SupportPanel } from './Settings';
 import { Avatar, Icon, Modal, Toggle, formatBytes, formatDateTime, formatDay, formatTime, type IconName } from './ui';
 import type { SecurityNumberInfo } from '../../shared/protocol';
+import { t } from '../i18n';
 
 export interface WorkspaceProps {
   snapshot: AppSnapshot;
@@ -32,7 +33,7 @@ export interface WorkspaceProps {
 }
 
 type ModalKind =
-  | { type: 'settings' }
+  | { type: 'settings'; section?: string }
   | { type: 'admin' }
   | { type: 'newChat'; preset?: string }
   | { type: 'burners' }
@@ -47,6 +48,29 @@ const MAX_PLAINTEXT_UPLOAD_BYTES = 25 * 1024 * 1024 - 28;
 export function displayNameFor(contact: ContactRecord | undefined | null, fallback?: string): string {
   if (!contact) return fallback || 'Unbekannt';
   return contact.nickname || contact.displayName || contact.username || contact.number || fallback || 'Unbekannt';
+}
+
+export function dedupeContacts(list: ContactRecord[]): ContactRecord[] {
+  const map = new Map<string, ContactRecord>();
+  for (const c of list || []) {
+    if (!c || !c.number) continue;
+    const number = String(c.number).trim();
+    if (!number) continue;
+    const prev = map.get(number);
+    if (!prev) { map.set(number, { ...c, number }); continue; }
+    map.set(number, {
+      ...prev,
+      ...c,
+      number,
+      nickname: c.nickname || prev.nickname,
+      avatarUrl: c.avatarUrl || prev.avatarUrl,
+      displayName: c.displayName || prev.displayName,
+      username: c.username || prev.username,
+      bio: c.bio || prev.bio,
+      pubKeyB64: c.pubKeyB64 || prev.pubKeyB64
+    });
+  }
+  return [...map.values()];
 }
 
 export function senderIdentity(snapshot: AppSnapshot): { number: string; name: string } {
@@ -373,7 +397,7 @@ function MediaBubble({
             {viewOnce && (
               <div className="row-between">
                 <span className="muted small">Einmal-Nachricht – wird nach dem Abspielen gelöscht</span>
-                <button className="btn tiny secondary" onClick={() => void burn()}>Schließen</button>
+                <button className="btn tiny secondary" onClick={() => void burn()}>{t('Schließen')}</button>
               </div>
             )}
           </>
@@ -645,13 +669,13 @@ function SecurityModal({ number, contact, onClose, showToast, refreshAll }: {
   };
   const status = info?.status || 'unavailable';
   return (
-    <Modal title="Sicherheitsnummer" onClose={onClose}>
+    <Modal title="{t('Sicherheitsnummer')}" onClose={onClose}>
       <p className="muted small">Vergleiche die 12 Zahlengruppen mit {contact ? displayNameFor(contact, number) : number} über einen anderen Kanal.</p>
-      {status === 'changed' && <div className="warning-box">Sicherheitsnummer hat sich geändert! Der öffentliche Schlüssel des Kontakts ist nicht mehr derselbe wie beim letzten Mal.</div>}
+      {status === 'changed' && <div className="warning-box">{t('Sicherheitsnummer')} hat sich geändert! Der öffentliche Schlüssel des Kontakts ist nicht mehr derselbe wie beim letzten Mal.</div>}
       {info && info.groups.length > 0 ? (
         <div className="security-grid">{info.groups.map((g, i) => <span key={i}>{g}</span>)}</div>
       ) : (
-        <div className="status-line">Für diesen Kontakt ist keine Sicherheitsnummer verfügbar (z. B. Support).</div>
+        <div className="status-line">Für diesen Kontakt ist keine {t('Sicherheitsnummer')} verfügbar (z. B. Support).</div>
       )}
       {info && (
         <div className="fingerprints">
@@ -742,7 +766,7 @@ function ContactCardModal({ number, contact, snapshot, onClose, showToast, refre
   const checkConnection = async () => {
     const res = await window.squall.refreshContact(number);
     if (res.ok) {
-      if (res.status === 'changed') showToast('Sicherheitsnummer hat sich geändert!', true);
+      if (res.status === 'changed') showToast(t('Sicherheitsnummer hat sich geändert!'), true);
       else showToast('Verbindung und Schlüssel sind aktuell.');
       await refreshAll();
     } else showToast(res.error || 'Prüfung fehlgeschlagen.', true);
@@ -781,7 +805,7 @@ function ContactCardModal({ number, contact, snapshot, onClose, showToast, refre
       <div className="row-gap wrap card-actions">
         <button className="btn small secondary" onClick={() => setEditing((v) => !v)}>Bearbeiten</button>
         <button className="btn small secondary" onClick={() => void checkConnection()}>Verbindung prüfen</button>
-        <button className="btn small secondary" onClick={() => setSecurityOpen(true)}>Sicherheitsnummer</button>
+        <button className="btn small secondary" onClick={() => setSecurityOpen(true)}>{t('Sicherheitsnummer')}</button>
         <button className="btn small secondary" onClick={() => onStartCall('audio')}><Icon name="phone" size={14} /> Anruf</button>
         <button className="btn small secondary" onClick={() => onStartCall('video')}><Icon name="video" size={14} /> Videoanruf</button>
         <button className="btn small secondary" onClick={onOpenChat}>Chat öffnen</button>
@@ -790,7 +814,7 @@ function ContactCardModal({ number, contact, snapshot, onClose, showToast, refre
       {editing && (
         <div className="inline-form">
           <input value={nickname} onChange={(e) => setNickname(e.target.value)} placeholder="Nickname" maxLength={80} />
-          <button className="btn small primary" onClick={() => void saveNickname()}>Speichern</button>
+          <button className="btn small primary" onClick={() => void saveNickname()}>{t('Speichern')}</button>
         </div>
       )}
       <div className="tabs-row" role="tablist">
@@ -865,7 +889,7 @@ function ContactCardModal({ number, contact, snapshot, onClose, showToast, refre
         <div className="image-viewer" onClick={(e) => { if (e.target === e.currentTarget) { URL.revokeObjectURL(viewer.url); setViewer(null); } }}>
           <img src={viewer.url} alt="" />
           <div className="image-viewer-actions">
-            <button className="btn primary" onClick={() => { URL.revokeObjectURL(viewer.url); setViewer(null); }}>Schließen</button>
+            <button className="btn primary" onClick={() => { URL.revokeObjectURL(viewer.url); setViewer(null); }}>{t('Schließen')}</button>
           </div>
         </div>
       )}
@@ -948,7 +972,7 @@ function AttachmentDialog({ attachment, peer, isGroup, groupName, defaultViewOnc
       )}
       {isGroup && <p className="hint-text">Dateien werden in Gruppen ({groupName || 'Gruppe'}) nicht unterstützt.</p>}
       <div className="modal-foot inline">
-        <button className="btn secondary" onClick={onClose} disabled={busy}>Abbrechen</button>
+        <button className="btn secondary" onClick={onClose} disabled={busy}>{t('Abbrechen')}</button>
         <button className="btn primary" onClick={() => void send()} disabled={busy || isGroup}>{busy ? 'Wird gesendet…' : 'Senden'}</button>
       </div>
     </Modal>
@@ -1026,8 +1050,8 @@ function LocationDialog({ peer, isGroup, showToast, onClose, onSent }: {
       </div>
       {selected && <MapCard lat={selected.lat} lon={selected.lon} label={selected.name} address={selected.display_name} />}
       <div className="modal-foot inline">
-        <button className="btn secondary" onClick={onClose}>Abbrechen</button>
-        <button className="btn primary" disabled={!selected || busy} onClick={() => void send()}>Standort senden</button>
+        <button className="btn secondary" onClick={onClose}>{t('Abbrechen')}</button>
+        <button className="btn primary" disabled={!selected || busy} onClick={() => void send()}>{t('Standort senden')}</button>
       </div>
     </Modal>
   );
@@ -1078,8 +1102,8 @@ function EventDialog({ peer, isGroup, showToast, onClose, onSent }: {
       <label className="field"><span>Beschreibung</span><textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} /></label>
       {error && <div className="status-line error">{error}</div>}
       <div className="modal-foot inline">
-        <button className="btn secondary" onClick={onClose}>Abbrechen</button>
-        <button className="btn primary" disabled={busy} onClick={() => void send()}>{busy ? 'Wird gesendet…' : 'Event senden'}</button>
+        <button className="btn secondary" onClick={onClose}>{t('Abbrechen')}</button>
+        <button className="btn primary" disabled={busy} onClick={() => void send()}>{busy ? t('Wird gesendet…') : t('Event senden')}</button>
       </div>
     </Modal>
   );
@@ -1238,7 +1262,7 @@ function ChatView({
         if (res.ok) {
           if (res.status === 'changed') {
             setKeyWarning(true);
-            showToast('Sicherheitsnummer hat sich geändert!', true);
+            showToast(t('Sicherheitsnummer hat sich geändert!'), true);
           }
           await refreshAll();
         }
@@ -1553,43 +1577,43 @@ function ChatView({
   return (
     <div className="chat-view" onDragOver={(e) => { e.preventDefault(); if (!isGroup) setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={(e) => void onDrop(e)}>
       <header className="chat-header">
-        <button className="icon-btn back-btn" onClick={onBack} aria-label="Zurück"><Icon name="back" /></button>
+        <button className="icon-btn back-btn" onClick={onBack} aria-label={t('Zurück')}><Icon name="back" /></button>
         <Avatar name={peerName} url={contact?.avatarUrl} size={40} />
         <div className="chat-title">
           <strong>{peerName}</strong>
           <span className="muted small">
-            {isGroup ? `${group?.members.length || 0} Mitglieder` : `ID: ${activeKey}`}
-            {verifyStatus === 'verified' && <span className="badge badge-ok">Verifiziert</span>}
-            {verifyStatus === 'changed' && <span className="badge badge-danger">Schlüssel geändert</span>}
+            {isGroup ? `${group?.members.length || 0} ${t('Mitglied(er)')}` : `ID: ${activeKey}`}
+            {verifyStatus === 'verified' && <span className="badge badge-ok">{t('Verifiziert')}</span>}
+            {verifyStatus === 'changed' && <span className="badge badge-danger">{t('Schlüssel geändert')}</span>}
           </span>
         </div>
         <div className="chat-header-actions">
-          {!isGroup && <button className="icon-btn" title="Kontaktkarte" aria-label="Kontaktkarte" onClick={() => onOpenContactCard(activeKey)}><Icon name="info" /></button>}
-          <button className="icon-btn" title="Sprachanruf" aria-label="Sprachanruf" onClick={() => startCallHere('audio')}><Icon name="phone" /></button>
-          <button className="icon-btn" title="Videoanruf" aria-label="Videoanruf" onClick={() => startCallHere('video')}><Icon name="video" /></button>
-          {isGroup && <button className="icon-btn" title="Gruppe verwalten" aria-label="Gruppe verwalten" onClick={onOpenGroups}><Icon name="users" /></button>}
-          <button className="icon-btn" title="Chat-Optionen" aria-label="Chat-Optionen" onClick={() => setModal('chatInfo')}><Icon name="menu" /></button>
+          {!isGroup && <button className="icon-btn" title={t('Kontaktkarte')} aria-label={t('Kontaktkarte')} onClick={() => onOpenContactCard(activeKey)}><Icon name="info" /></button>}
+          <button className="icon-btn" title={t('Sprachanruf')} aria-label={t('Sprachanruf')} onClick={() => startCallHere('audio')}><Icon name="phone" /></button>
+          <button className="icon-btn" title={t('Videoanruf')} aria-label={t('Videoanruf')} onClick={() => startCallHere('video')}><Icon name="video" /></button>
+          {isGroup && <button className="icon-btn" title={t('Gruppe verwalten')} aria-label={t('Gruppe verwalten')} onClick={onOpenGroups}><Icon name="users" /></button>}
+          <button className="icon-btn" title={t('Chat-Optionen')} aria-label={t('Chat-Optionen')} onClick={() => setModal('chatInfo')}><Icon name="menu" /></button>
         </div>
       </header>
       {(keyWarning || verifyStatus === 'changed') && (
         <div className="warning-box chat-warning">
           <Icon name="alert" size={16} />
-          <span>Sicherheitsnummer hat sich geändert. Bitte prüfe die Sicherheitsnummer, bevor du sensible Daten sendest.</span>
-          {!isGroup && <button className="btn tiny secondary" onClick={() => onOpenSecurity(activeKey)}>Sicherheitsnummer prüfen</button>}
+          <span>{t('Sicherheitsnummer hat sich geändert. Bitte prüfe die Sicherheitsnummer, bevor du sensible Daten sendest.')}</span>
+          {!isGroup && <button className="btn tiny secondary" onClick={() => onOpenSecurity(activeKey)}>{t('Sicherheitsnummer prüfen')}</button>}
         </div>
       )}
       <div className="chat-search-row">
         <div className="search-box">
           <Icon name="search" size={15} />
-          <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="In diesem Chat suchen…" />
-          {searchQuery && <button className="icon-btn tiny" onClick={() => setSearchQuery('')} aria-label="Suche leeren"><Icon name="x" size={13} /></button>}
+          <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder={t('In diesem Chat suchen…')} />
+          {searchQuery && <button className="icon-btn tiny" onClick={() => setSearchQuery('')} aria-label={t('Suche leeren')}><Icon name="x" size={13} /></button>}
         </div>
       </div>
       <div className="chat-messages" ref={scrollRef}>
         {snapshot.settings.watermark && <WatermarkOverlay user={snapshot.user} />}
         {hasMore && (
           <div className="load-older">
-            <button className="btn small secondary" disabled={loading} onClick={() => void loadHistory(nextBefore || undefined)}>{loading ? 'Lade…' : 'Ältere Nachrichten laden'}</button>
+            <button className="btn small secondary" disabled={loading} onClick={() => void loadHistory(nextBefore || undefined)}>{loading ? t('Lade…') : t('Ältere Nachrichten laden')}</button>
           </div>
         )}
         {loading && messages.length === 0 && <div className="center-inline"><div className="spinner" /></div>}
@@ -1597,29 +1621,29 @@ function ChatView({
         {!loading && !loadError && messages.length === 0 && (
           <div className="empty-chat">
             <Icon name="lock" size={28} />
-            <strong>Noch keine Nachrichten</strong>
-            <span className="muted small">{isGroup ? 'Schreibe die erste Nachricht in die Gruppe.' : 'Nachrichten sind Ende-zu-Ende verschlüsselt.'}</span>
+            <strong>{t('Noch keine Nachrichten')}</strong>
+            <span className="muted small">{isGroup ? t('Schreibe die erste Nachricht in die Gruppe.') : t('Nachrichten sind Ende-zu-Ende verschlüsselt.')}</span>
           </div>
         )}
         {rendered}
-        {typingActive && !isGroup && <div className="typing-indicator">{peerName} tippt gerade…</div>}
+        {typingActive && !isGroup && <div className="typing-indicator">{peerName} {t('tippt gerade…')}</div>}
         <div ref={bottomRef} />
       </div>
-      {dragOver && <div className="drop-overlay">Datei hier ablegen, um sie als Anhang zu senden</div>}
+      {dragOver && <div className="drop-overlay">{t('Datei hier ablegen, um sie als Anhang zu senden')}</div>}
       <div className="composer">
         {recording ? (
           <div className="recording-bar">
             <span className="rec-dot" /> <strong>Aufnahme läuft: {String(Math.floor(recordSeconds / 60)).padStart(2, '0')}:{String(recordSeconds % 60).padStart(2, '0')}</strong>
             <div className="row-gap">
-              <button className="btn small secondary" onClick={() => stopRecording(true)}>Abbrechen</button>
-              <button className="btn small primary" onClick={() => stopRecording(false)}>Senden</button>
+              <button className="btn small secondary" onClick={() => stopRecording(true)}>{t('Abbrechen')}</button>
+              <button className="btn small primary" onClick={() => stopRecording(false)}>{t('Senden')}</button>
             </div>
           </div>
         ) : (
           <>
             <div className="composer-side">
-              {!isGroup && <button className="icon-btn" title="Datei anhängen" aria-label="Datei anhängen" onClick={() => void pickFile()}><Icon name="clip" /></button>}
-              {!isGroup && <button className="icon-btn" title="Bild aus Zwischenablage" aria-label="Bild aus Zwischenablage" onClick={() => void pasteClipboardImage()}><Icon name="camera" /></button>}
+              {!isGroup && <button className="icon-btn" title={t('Datei anhängen')} aria-label={t('Datei anhängen')} onClick={() => void pickFile()}><Icon name="clip" /></button>}
+              {!isGroup && <button className="icon-btn" title={t('Bild aus Zwischenablage')} aria-label={t('Bild aus Zwischenablage')} onClick={() => void pasteClipboardImage()}><Icon name="camera" /></button>}
             </div>
             <div className="composer-main">
               <textarea
@@ -1632,14 +1656,14 @@ function ChatView({
                     void sendText();
                   }
                 }}
-                placeholder={isGroup ? 'Nachricht an die Gruppe…' : 'Nachricht schreiben…'}
+                placeholder={isGroup ? t('Nachricht an die Gruppe…') : t('Nachricht schreiben…')}
                 rows={1}
                 maxLength={100000}
               />
               <div className="composer-options">
-                <button className={`chip-btn ${viewOnceFlag ? 'active' : ''}`} title="Nächste Datei/Sprachnachricht als Einmal-Medium senden" onClick={() => setViewOnceFlag((v) => !v)}>1 · Einmal</button>
-                <select className="sender-select" value={senderNumber} onChange={(e) => setSenderNumber(e.target.value)} title="Senden als">
-                  <option value={snapshot.user.main_number}>Haupt-ID ({snapshot.user.main_number})</option>
+                <button className={`chip-btn ${viewOnceFlag ? 'active' : ''}`} title="Nächste Datei/Sprachnachricht als Einmal-Medium senden" onClick={() => setViewOnceFlag((v) => !v)}>{t('1 · Einmal')}</button>
+                <select className="sender-select" value={senderNumber} onChange={(e) => setSenderNumber(e.target.value)} title={t('Senden als')}>
+                  <option value={snapshot.user.main_number}>{t('Haupt-ID')} ({snapshot.user.main_number})</option>
                   {burners.map((b) => (
                     <option key={b.id} value={b.burner_number}>Burner {b.burner_number}</option>
                   ))}
@@ -1647,8 +1671,8 @@ function ChatView({
               </div>
             </div>
             <div className="composer-side">
-              {!isGroup && <button className="icon-btn" title="Sprachnachricht aufnehmen" aria-label="Sprachnachricht aufnehmen" disabled={sending} onClick={() => void startRecording()}><Icon name="mic" /></button>}
-              <button className="btn primary send-btn" title="Senden (Enter)" aria-label="Senden" disabled={!text.trim() || sending} onClick={() => void sendText()}><Icon name="send" size={18} /></button>
+              {!isGroup && <button className="icon-btn" title={t('Sprachnachricht aufnehmen')} aria-label={t('Sprachnachricht aufnehmen')} disabled={sending} onClick={() => void startRecording()}><Icon name="mic" /></button>}
+              <button className="btn primary send-btn" title={t('Senden (Enter)')} aria-label={t('Senden')} disabled={!text.trim() || sending} onClick={() => void sendText()}><Icon name="send" size={18} /></button>
             </div>
           </>
         )}
@@ -1682,50 +1706,50 @@ function ChatView({
         <SecurityModal number={activeKey} contact={contact} onClose={() => setModal(null)} showToast={showToast} refreshAll={refreshAll} />
       )}
       {modal === 'retention' && (
-        <Modal title="Aufbewahrung" onClose={() => setModal(null)} width={460}>
+        <Modal title={t('Aufbewahrung')} onClose={() => setModal(null)} width={460}>
           <p className="muted small">Danach werden Nachrichten serverseitig gelöscht. Abgelaufene Nachrichten verschwinden bei beiden Teilnehmern.</p>
           <label className="field">
-            <span>Modus</span>
+            <span>{t('Modus')}</span>
             <select value={retMode} onChange={(e) => setRetMode(e.target.value as 'forever' | 'view_once' | 'duration')}>
-              <option value="forever">Dauerhaft</option>
-              <option value="view_once">Nach Ansehen löschen</option>
-              <option value="duration">Nach Zeit löschen</option>
+              <option value="forever">{t('Dauerhaft')}</option>
+              <option value="view_once">{t('Nach Ansehen löschen')}</option>
+              <option value="duration">{t('Nach Zeit löschen')}</option>
             </select>
           </label>
           {retMode === 'duration' && (
             <label className="field">
-              <span>Dauer</span>
+              <span>{t('Dauer')}</span>
               <select value={retSeconds} onChange={(e) => setRetSeconds(Number(e.target.value) as 3600 | 86400 | 604800 | 2592000)}>
-                <option value={3600}>1 Stunde</option>
-                <option value={86400}>24 Stunden</option>
-                <option value={604800}>7 Tage</option>
-                <option value={2592000}>30 Tage</option>
+                <option value={3600}>{t('1 Stunde')}</option>
+                <option value={86400}>{t('24 Stunden')}</option>
+                <option value={604800}>{t('7 Tage')}</option>
+                <option value={2592000}>{t('30 Tage')}</option>
               </select>
             </label>
           )}
           <div className="modal-foot inline">
-            <button className="btn secondary" onClick={() => setModal(null)}>Abbrechen</button>
-            <button className="btn primary" onClick={() => void saveRetention()}>Speichern</button>
+            <button className="btn secondary" onClick={() => setModal(null)}>{t('Abbrechen')}</button>
+            <button className="btn primary" onClick={() => void saveRetention()}>{t('Speichern')}</button>
           </div>
         </Modal>
       )}
       {modal === 'chatInfo' && (
-        <Modal title={isGroup ? 'Gruppen-Optionen' : 'Chat-Optionen'} onClose={() => setModal(null)} width={420}>
+        <Modal title={isGroup ? t('Gruppen-Optionen') : t('Chat-Optionen')} onClose={() => setModal(null)} width={420}>
           {!isGroup ? (
             <>
-              <button className="menu-item" onClick={() => { setModal('contactCard'); }}>Kontaktkarte öffnen</button>
-              <button className="menu-item" onClick={() => { setModal('security'); }}>Sicherheitsnummer anzeigen</button>
-              <button className="menu-item" onClick={() => { setModal('retention'); }}>Aufbewahrung ändern</button>
-              <button className="menu-item" onClick={() => { setModal('location'); }}>Standort senden</button>
-              <button className="menu-item" onClick={() => { setModal('event'); }}>Event senden</button>
-              <button className="menu-item danger-text" onClick={() => void deleteChat()}>Chat löschen</button>
-              <div className="muted small">Aktuelle Aufbewahrung: {retentionMode === 'forever' ? 'Dauerhaft' : retentionMode === 'view_once' ? 'Nach Ansehen löschen' : `Nach ${Math.round((retentionSeconds || 0) / 3600)} Stunden`}</div>
+              <button className="menu-item" onClick={() => { setModal('contactCard'); }}>{t('Kontaktkarte öffnen')}</button>
+              <button className="menu-item" onClick={() => { setModal('security'); }}>{t('Sicherheitsnummer anzeigen')}</button>
+              <button className="menu-item" onClick={() => { setModal('retention'); }}>{t('Aufbewahrung ändern')}</button>
+              <button className="menu-item" onClick={() => { setModal('location'); }}>{t('Standort senden')}</button>
+              <button className="menu-item" onClick={() => { setModal('event'); }}>{t('Event senden')}</button>
+              <button className="menu-item danger-text" onClick={() => void deleteChat()}>{t('Chat löschen')}</button>
+              <div className="muted small">{t('Aktuelle Aufbewahrung')}: {retentionMode === 'forever' ? t('Dauerhaft') : retentionMode === 'view_once' ? t('Nach Ansehen löschen') : `${Math.round((retentionSeconds || 0) / 3600)} h`}</div>
             </>
           ) : (
             <>
-              <button className="menu-item" onClick={() => { setModal('location'); }}>Standort als Text senden</button>
-              <button className="menu-item" onClick={() => { setModal('event'); }}>Event als Text senden</button>
-              <button className="menu-item" onClick={() => { setModal(null); onOpenGroups(); }}>Gruppe verwalten</button>
+              <button className="menu-item" onClick={() => { setModal('location'); }}>{t('Standort als Text senden')}</button>
+              <button className="menu-item" onClick={() => { setModal('event'); }}>{t('Event als Text senden')}</button>
+              <button className="menu-item" onClick={() => { setModal(null); onOpenGroups(); }}>{t('Gruppe verwalten')}</button>
             </>
           )}
         </Modal>
@@ -1830,18 +1854,18 @@ function QrScannerModal({ onClose, onResult }: { onClose: () => void; onResult: 
   };
 
   return (
-    <Modal title="QR-Code scannen" onClose={() => void closeAll()} width={460}>
+    <Modal title={t('QR-Code scannen')} onClose={() => void closeAll()} width={460}>
       <div className="qr-scanner">
         <video ref={videoRef} muted playsInline className="qr-video" />
         <div className="qr-frame" />
       </div>
       <div className="status-line">{status}</div>
       <div className="inline-form">
-        <input value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Oder Nummer / Nutzername / squall://chat/… eingeben" />
-        <button className="btn secondary" disabled={!manual.trim()} onClick={() => void useManual()}>Übernehmen</button>
+        <input value={manual} onChange={(e) => setManual(e.target.value)} placeholder={t('Oder Nummer / Nutzername / squall://chat/… eingeben')} />
+        <button className="btn secondary" disabled={!manual.trim()} onClick={() => void useManual()}>{t('Übernehmen')}</button>
       </div>
       <div className="modal-foot inline">
-        <button className="btn secondary" onClick={() => void closeAll()}>Abbrechen (Esc)</button>
+        <button className="btn secondary" onClick={() => void closeAll()}>{t('Abbrechen (Esc)')}</button>
       </div>
     </Modal>
   );
@@ -1874,9 +1898,9 @@ function QrModal({ snapshot, showToast, onClose }: { snapshot: AppSnapshot; show
   }, [selected]);
 
   return (
-    <Modal title="Mein QR-Code" onClose={onClose} width={420}>
+    <Modal title={t('Mein QR-Code')} onClose={onClose} width={420}>
       <div className="field">
-        <span>Nummer wählen</span>
+        <span>{t('Nummer wählen')}</span>
         <select value={selected} onChange={(e) => setSelected(e.target.value)}>
           {allNumbers.map((n) => <option key={n.value} value={n.value}>{n.label}</option>)}
         </select>
@@ -1885,9 +1909,9 @@ function QrModal({ snapshot, showToast, onClose }: { snapshot: AppSnapshot; show
       {dataUrl && <div className="qr-display"><img src={dataUrl} alt="QR-Code" width={220} height={220} /></div>}
       <div className="qr-number-row">
         <code>{selected}</code>
-        <button className="btn small secondary" onClick={() => { void window.squall.copyText(selected); showToast('Nummer kopiert.'); }}><Icon name="copy" size={14} /> Kopieren</button>
+        <button className="btn small secondary" onClick={() => { void window.squall.copyText(selected); showToast(t('Nummer kopiert.')); }}><Icon name="copy" size={14} /> Kopieren</button>
       </div>
-      <p className="muted small">Andere scannen diesen Code im Bereich „Neuer Chat“ und können dir direkt schreiben.</p>
+      <p className="muted small">{t('Andere scannen diesen Code im Bereich „Neuer Chat“ und können dir direkt schreiben.')}</p>
     </Modal>
   );
 }
@@ -1934,20 +1958,20 @@ function BurnerModal({ snapshot, showToast, refreshSnapshot, onClose }: {
 
   const now = Date.now();
   return (
-    <Modal title="Burner-IDs" onClose={onClose} width={520}>
-      <p className="muted small">Temporäre 8-stellige Einweg-Nummern. Beim Senden kannst du unter „Senden als“ eine aktive Burner-ID wählen.</p>
+    <Modal title={t('Burner-IDs')} onClose={onClose} width={520}>
+      <p className="muted small">{t('Temporäre 8-stellige Einweg-Nummern. Beim Senden kannst du unter „Senden als“ eine aktive Burner-ID wählen.')}</p>
       <div className="inline-form">
         <select value={ttl} onChange={(e) => setTtl(e.target.value as 'none' | '1h' | '24h' | '7d')}>
-          <option value="none">Unbegrenzt</option>
-          <option value="1h">1 Stunde</option>
-          <option value="24h">24 Stunden</option>
-          <option value="7d">7 Tage</option>
+          <option value="none">{t('Unbegrenzt')}</option>
+          <option value="1h">{t('1 Stunde')}</option>
+          <option value="24h">{t('24 Stunden')}</option>
+          <option value="7d">{t('7 Tage')}</option>
         </select>
-        <button className="btn primary" disabled={busy} onClick={() => void create()}>Neue Burner-ID erzeugen</button>
+        <button className="btn primary" disabled={busy} onClick={() => void create()}>{t('Neue Burner-ID erzeugen')}</button>
       </div>
       {error && <div className="status-line error">{error}</div>}
       <div className="card-scroll">
-        {burners.length === 0 && <div className="muted small">Noch keine Burner-IDs erstellt.</div>}
+        {burners.length === 0 && <div className="muted small">{t('Noch keine Burner-IDs erstellt.')}</div>}
         {burners.map((b) => {
           const expired = !!b.expires_at && Date.parse(b.expires_at) <= now;
           const active = b.active && !expired;
@@ -1958,11 +1982,11 @@ function BurnerModal({ snapshot, showToast, refreshSnapshot, onClose }: {
                 <div className="muted small">
                   {active ? (b.expires_at ? `Aktiv bis ${formatDateTime(Date.parse(b.expires_at))}` : 'Aktiv (unbegrenzt)') : expired ? 'Abgelaufen' : 'Deaktiviert'}
                 </div>
-                {!active && <span className="badge badge-danger">Inaktiv</span>}
+                {!active && <span className="badge badge-danger">{t('Inaktiv')}</span>}
               </div>
               <div className="row-gap">
-                <button className="btn small secondary" onClick={() => { void window.squall.copyText(b.burner_number); showToast('Nummer kopiert.'); }}>Kopieren</button>
-                {b.active && !expired && <button className="btn small danger" disabled={busy} onClick={() => void disable(b.id)}>Deaktivieren</button>}
+                <button className="btn small secondary" onClick={() => { void window.squall.copyText(b.burner_number); showToast(t('Nummer kopiert.')); }}>{t('Kopieren')}</button>
+                {b.active && !expired && <button className="btn small danger" disabled={busy} onClick={() => void disable(b.id)}>{t('Deaktivieren')}</button>}
               </div>
             </div>
           );
@@ -1979,7 +2003,7 @@ function GroupsModal({ snapshot, showToast, refreshAll, onOpenGroup, onClose }: 
   onOpenGroup: (groupId: string) => void;
   onClose: () => void;
 }) {
-  const contacts = snapshot.contacts.filter((c) => !c.isSupport && c.number !== snapshot.user.main_number);
+  const contacts = dedupeContacts(snapshot.contacts).filter((c) => !c.isSupport && c.number !== snapshot.user.main_number);
   const [name, setName] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState('');
@@ -2033,10 +2057,10 @@ function GroupsModal({ snapshot, showToast, refreshAll, onOpenGroup, onClose }: 
   };
 
   return (
-    <Modal title="Gruppen" onClose={onClose} width={560}>
+    <Modal title={t('Gruppen')} onClose={onClose} width={560}>
       <p className="muted small">Gruppen sind lokal und nicht geräteübergreifend synchron. Mitglieder müssen Kontakte sein; Support ist ausgeschlossen.</p>
       <div className="group-create">
-        <strong>Neue Gruppe</strong>
+        <strong>{t('Neue Gruppe')}</strong>
         <label className="field"><span>Name (max. 40)</span><input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} placeholder="z. B. Team Abend" /></label>
         <div className="member-picker">
           {contacts.length === 0 && <span className="muted small">Zuerst Kontakte hinzufügen.</span>}
@@ -2048,10 +2072,10 @@ function GroupsModal({ snapshot, showToast, refreshAll, onOpenGroup, onClose }: 
           ))}
         </div>
         {error && <div className="status-line error">{error}</div>}
-        <button className="btn primary" disabled={busy} onClick={() => void create()}>Gruppe erstellen</button>
+        <button className="btn primary" disabled={busy} onClick={() => void create()}>{t('Gruppe erstellen')}</button>
       </div>
       <div className="card-scroll group-list">
-        {snapshot.groups.length === 0 && <div className="muted small">Noch keine Gruppen vorhanden.</div>}
+        {snapshot.groups.length === 0 && <div className="muted small">{t('Noch keine Gruppen vorhanden.')}</div>}
         {snapshot.groups.map((g) => (
           <div key={g.id} className="group-row">
             {editingId === g.id ? (
@@ -2066,20 +2090,20 @@ function GroupsModal({ snapshot, showToast, refreshAll, onOpenGroup, onClose }: 
                   ))}
                 </div>
                 <div className="row-gap">
-                  <button className="btn small primary" disabled={busy} onClick={() => void saveEdit()}>Speichern</button>
-                  <button className="btn small secondary" onClick={() => setEditingId(null)}>Abbrechen</button>
+                  <button className="btn small primary" disabled={busy} onClick={() => void saveEdit()}>{t('Speichern')}</button>
+                  <button className="btn small secondary" onClick={() => setEditingId(null)}>{t('Abbrechen')}</button>
                 </div>
               </>
             ) : (
               <>
                 <div>
                   <strong>{g.name}</strong>
-                  <div className="muted small">{g.members.length} Mitglied(er): {g.members.map((m) => displayNameFor(snapshot.contacts.find((c) => c.number === m), m)).join(', ')}</div>
+                  <div className="muted small">{g.members.length} {t('Mitglied(er)')}: {g.members.map((m) => displayNameFor(snapshot.contacts.find((c) => c.number === m), m)).join(', ')}</div>
                 </div>
                 <div className="row-gap wrap">
-                  <button className="btn small secondary" onClick={() => { onClose(); onOpenGroup(g.id); }}>Öffnen</button>
-                  <button className="btn small secondary" onClick={() => startEdit(g.id, g.name, g.members)}>Umbenennen / Mitglieder</button>
-                  <button className="btn small danger" onClick={() => void del(g.id, g.name)}>Löschen</button>
+                  <button className="btn small secondary" onClick={() => { onClose(); onOpenGroup(g.id); }}>{t('Öffnen')}</button>
+                  <button className="btn small secondary" onClick={() => startEdit(g.id, g.name, g.members)}>{t('Umbenennen / Mitglieder')}</button>
+                  <button className="btn small danger" onClick={() => void del(g.id, g.name)}>{t('Löschen')}</button>
                 </div>
               </>
             )}
@@ -2137,7 +2161,7 @@ function NewChatModal({ initialQuery, showToast, refreshAll, onOpenContact, onOp
     try {
       const res = await window.squall.addContact(String(profile.number || normalizeQuery(query)), nickname.trim() || undefined);
       if (!res.ok || !res.contact) { setError(res.error || 'Kontakt konnte nicht hinzugefügt werden.'); return; }
-      showToast('Kontakt hinzugefügt.');
+      showToast(t('Kontakt hinzugefügt.'));
       await refreshAll();
       onOpenContact(res.contact.number);
       onClose();
@@ -2156,7 +2180,7 @@ function NewChatModal({ initialQuery, showToast, refreshAll, onOpenContact, onOp
   }
 
   return (
-    <Modal title="Neuer Chat" onClose={onClose} width={480}>
+    <Modal title={t('Neuer Chat')} onClose={onClose} width={480}>
       <p className="muted small">Kontakt über 8-stellige Haupt-/Burner-Nummer oder Nutzername hinzufügen. User-IDs werden nicht aufgelöst. Der Support (11111111) ist kein Chatpartner und öffnet die Ticket-Ansicht.</p>
       <div className="inline-form">
         <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Nummer, Nutzername oder squall://chat/…" onKeyDown={(e) => { if (e.key === 'Enter') void resolve(); }} />
@@ -2177,10 +2201,10 @@ function NewChatModal({ initialQuery, showToast, refreshAll, onOpenContact, onOp
       )}
       {profile && (
         <>
-          <label className="field"><span>Nickname (optional)</span><input value={nickname} onChange={(e) => setNickname(e.target.value)} maxLength={80} /></label>
+          <label className="field"><span>{t('Nickname (optional)')}</span><input value={nickname} onChange={(e) => setNickname(e.target.value)} maxLength={80} /></label>
           <div className="modal-foot inline">
-            <button className="btn secondary" onClick={onClose}>Abbrechen</button>
-            <button className="btn primary" disabled={busy} onClick={() => void add()}>Chat starten</button>
+            <button className="btn secondary" onClick={onClose}>{t('Abbrechen')}</button>
+            <button className="btn primary" disabled={busy} onClick={() => void add()}>{t('Chat starten')}</button>
           </div>
         </>
       )}
@@ -2217,7 +2241,7 @@ export function Workspace({
 
   const directChats = useMemo(() => chats.filter((c) => c.type === 'direct'), [chats]);
   const groupChats = useMemo(() => chats.filter((c) => c.type === 'group'), [chats]);
-  const contacts = snapshot.contacts;
+  const contacts = useMemo(() => dedupeContacts(snapshot.contacts), [snapshot.contacts]);
 
   const contactsWithoutChat = useMemo(() => {
     return contacts
@@ -2240,7 +2264,7 @@ export function Workspace({
   useEffect(() => {
     if (!navRequest) return;
     const { target, peer } = navRequest;
-    if (target === 'settings') setModal({ type: 'settings' });
+    if (target === 'settings') setModal({ type: 'settings', section: 'appearance' });
     else if (target === 'admin') setModal({ type: 'admin' });
     else if (target === 'support') openChat('support');
     else if (target === 'new-chat') setModal({ type: 'newChat', preset: peer });
@@ -2306,11 +2330,10 @@ export function Workspace({
   });
 
   const navItems: Array<{ key: string; label: string; icon: IconName }> = [
-    { key: 'newChat', label: 'Neuer Chat', icon: 'plus' },
-    { key: 'groups', label: 'Gruppen', icon: 'users' },
-    { key: 'burners', label: 'Burner-IDs', icon: 'mask' },
-    { key: 'qr', label: 'QR-Code', icon: 'qr' },
-    { key: 'support', label: 'Support', icon: 'info' }
+    { key: 'newChat', label: t('Neuer Chat'), icon: 'plus' },
+    { key: 'groups', label: t('Neue Gruppe'), icon: 'users' },
+    { key: 'burners', label: t('Burner'), icon: 'mask' },
+    { key: 'qr', label: t('QR-Code'), icon: 'qr' }
   ];
 
   const handleNav = (key: string) => {
@@ -2328,17 +2351,28 @@ export function Workspace({
           <div className="brand-line">
             <img src="/logo-light.svg" alt="" width={26} height={26} />
             <strong>SQUALL</strong>
-            <span className={`connection-dot conn-${snapshot.connection}`} title={snapshot.connection === 'connected' ? 'Verbunden' : snapshot.connection === 'connecting' ? 'Verbinde…' : 'Getrennt'} />
           </div>
           <div className="row-gap">
-            <button className="icon-btn" title="Einstellungen" aria-label="Einstellungen" onClick={() => setModal({ type: 'settings' })}><Icon name="settings" /></button>
-            <button className="icon-btn" title="Jetzt sperren" aria-label="Jetzt sperren" onClick={() => { void window.squall.lock(); }}><Icon name="lock" /></button>
+            <button
+              className="icon-btn"
+              title={snapshot.settings.theme === 'dark' ? t('Hellmodus aktivieren') : t('Dunkelmodus aktivieren')}
+              aria-label={snapshot.settings.theme === 'dark' ? t('Hellmodus aktivieren') : t('Dunkelmodus aktivieren')}
+              onClick={() => {
+                void (async () => {
+                  const res = await window.squall.updateSettings({ theme: snapshot.settings.theme === 'dark' ? 'light' : 'dark' });
+                  if (!res.ok) showToast(res.error || t('Einstellung konnte nicht gespeichert werden.'), true);
+                  await refreshAll();
+                })();
+              }}
+            ><Icon name={snapshot.settings.theme === 'dark' ? 'sun' : 'moon'} /></button>
+            <button className="icon-btn" title={t('App-Einstellungen')} aria-label={t('App-Einstellungen')} onClick={() => setModal({ type: 'settings', section: 'appearance' })}><Icon name="settings" /></button>
+            <button className="icon-btn" title={t('Jetzt sperren')} aria-label={t('Jetzt sperren')} onClick={() => { void window.squall.lock(); }}><Icon name="lock" /></button>
           </div>
         </div>
         <div className="sidebar-search">
           <div className="search-box">
             <Icon name="search" size={16} />
-            <input id="sidebar-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Chats, Kontakte, Gruppen suchen… (Strg+K)" />
+            <input id="sidebar-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('Chats, Kontakte, Gruppen suchen… (Strg+K)')} />
           </div>
         </div>
         <div className="quick-actions">
@@ -2348,15 +2382,11 @@ export function Workspace({
               <span>{n.label}</span>
             </button>
           ))}
-          <button className="quick-btn" onClick={() => setModal({ type: 'settings' })} title="Mehr / Einstellungen">
-            <Icon name="menu" size={18} />
-            <span>Mehr</span>
-          </button>
         </div>
         <div className="sidebar-tabs" role="tablist">
-          {(['chats', 'contacts', 'groups'] as const).map((t) => (
-            <button key={t} role="tab" aria-selected={tab === t} className={`tab-btn ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
-              {t === 'chats' ? 'Chats' : t === 'contacts' ? 'Kontakte' : 'Gruppen'}
+          {(['chats', 'contacts', 'groups'] as const).map((tabKey) => (
+            <button key={tabKey} role="tab" aria-selected={tab === tabKey} className={`tab-btn ${tab === tabKey ? 'active' : ''}`} onClick={() => setTab(tabKey)}>
+              {tabKey === 'chats' ? t('Chats') : tabKey === 'contacts' ? t('Kontakte') : t('Gruppen')}
             </button>
           ))}
         </div>
@@ -2375,7 +2405,7 @@ export function Workspace({
                         <span className="muted small">{c.lastMessageAt ? formatTime(c.lastMessageAt) : ''}</span>
                       </div>
                       <div className="list-bottom">
-                        <span className="muted small ellipsis">{c.lastMessage?.text || 'Neue Nachricht'}</span>
+                        <span className="muted small ellipsis">{c.lastMessage?.text || t('Neue Nachricht')}</span>
                         {c.unread > 0 && <span className="unread-badge">{c.unread > 99 ? '99+' : c.unread}</span>}
                       </div>
                     </div>
@@ -2389,7 +2419,7 @@ export function Workspace({
                     <div className="avatar group-avatar"><Icon name="users" size={18} /></div>
                     <div className="list-main">
                       <div className="list-top"><strong>{g?.name || c.name}</strong><span className="muted small">{c.lastMessageAt ? formatTime(c.lastMessageAt) : ''}</span></div>
-                      <div className="list-bottom"><span className="muted small ellipsis">{c.lastMessage?.text || 'Gruppe'}</span>{c.unread > 0 && <span className="unread-badge">{c.unread}</span>}</div>
+                      <div className="list-bottom"><span className="muted small ellipsis">{c.lastMessage?.text || t('Gruppe')}</span>{c.unread > 0 && <span className="unread-badge">{c.unread}</span>}</div>
                     </div>
                   </button>
                 );
@@ -2399,30 +2429,30 @@ export function Workspace({
                   <Avatar name={displayNameFor(c, c.number)} url={c.avatarUrl} size={42} />
                   <div className="list-main">
                     <div className="list-top"><strong>{displayNameFor(c, c.number)}</strong></div>
-                    <div className="list-bottom"><span className="muted small ellipsis">Kontakt – noch keine Nachricht</span></div>
+                    <div className="list-bottom"><span className="muted small ellipsis">{t('Kontakt – noch keine Nachricht')}</span></div>
                   </div>
                 </button>
               ))}
               <button className={`list-row support-row ${activeKey === 'support' ? 'active' : ''}`} onClick={() => openChat('support')}>
                 <div className="avatar support-avatar"><Icon name="info" size={20} /></div>
                 <div className="list-main">
-                  <div className="list-top"><strong>Support</strong></div>
-                  <div className="list-bottom"><span className="muted small ellipsis">Ticket erstellen & eigene Tickets</span></div>
+                  <div className="list-top"><strong>{t('Support')}</strong></div>
+                  <div className="list-bottom"><span className="muted small ellipsis">{t('Ticket erstellen & eigene Tickets')}</span></div>
                 </div>
               </button>
               {filteredDirect.length === 0 && groupChats.length === 0 && contactsWithoutChat.length === 0 && (
-                <div className="sidebar-empty muted small">Keine Chats gefunden. Starte einen neuen Chat.</div>
+                <div className="sidebar-empty muted small">{t('Keine Chats gefunden. Starte einen neuen Chat.')}</div>
               )}
             </>
           )}
           {tab === 'contacts' && (
             <>
-              {filteredContacts.length === 0 && <div className="sidebar-empty muted small">Keine Kontakte. Füge über „Neuer Chat“ einen Kontakt hinzu.</div>}
+              {filteredContacts.length === 0 && <div className="sidebar-empty muted small">{t('Keine Kontakte. Füge über „Neuer Chat“ einen Kontakt hinzu.')}</div>}
               {filteredContacts.map((c) => (
                 <button key={c.number} className="list-row" onClick={() => openChat(c.number)} onDoubleClick={() => setContactCardOpen(c.number)}>
                   <Avatar name={displayNameFor(c, c.number)} url={c.avatarUrl} size={42} />
                   <div className="list-main">
-                    <div className="list-top"><strong>{displayNameFor(c, c.number)}</strong>{c.keyChanged && <span className="badge badge-danger">Geändert</span>}</div>
+                    <div className="list-top"><strong>{displayNameFor(c, c.number)}</strong>{c.keyChanged && <span className="badge badge-danger">{t('Geändert')}</span>}</div>
                     <div className="list-bottom"><span className="muted small ellipsis">ID: {c.number}{c.username ? ` • @${c.username}` : ''}</span></div>
                   </div>
                 </button>
@@ -2431,14 +2461,14 @@ export function Workspace({
           )}
           {tab === 'groups' && (
             <>
-              <button className="btn small secondary full-width" onClick={() => setModal({ type: 'groups' })}>+ Gruppe verwalten / erstellen</button>
-              {groupsList.length === 0 && <div className="sidebar-empty muted small">Noch keine lokalen Gruppen.</div>}
+              <button className="btn small secondary full-width" onClick={() => setModal({ type: 'groups' })}>{t('+ Gruppe verwalten / erstellen')}</button>
+              {groupsList.length === 0 && <div className="sidebar-empty muted small">{t('Noch keine lokalen Gruppen.')}</div>}
               {groupsList.map((g) => (
                 <button key={g.id} className={`list-row ${activeKey === `grp:${g.id}` ? 'active' : ''}`} onClick={() => openChat(`grp:${g.id}`)}>
                   <div className="avatar group-avatar"><Icon name="users" size={18} /></div>
                   <div className="list-main">
                     <div className="list-top"><strong>{g.name}</strong></div>
-                    <div className="list-bottom"><span className="muted small">{g.members.length} Mitglied(er)</span></div>
+                    <div className="list-bottom"><span className="muted small">{g.members.length} {t('Mitglied(er)')}</span></div>
                   </div>
                 </button>
               ))}
@@ -2446,13 +2476,13 @@ export function Workspace({
           )}
         </div>
         <div className="sidebar-foot">
-          <button className="profile-btn" onClick={() => setModal({ type: 'settings' })}>
+          <button className="profile-btn" onClick={() => setModal({ type: 'settings', section: 'profile' })} title={t('Profil-Einstellungen')}>
             <Avatar name={snapshot.profile.display_name || snapshot.profile.username || snapshot.user.username} url={snapshot.profile.avatar_url} size={38} />
             <div className="profile-meta">
               <strong>{snapshot.profile.display_name || snapshot.profile.username || snapshot.user.username}</strong>
               <span className="muted small">ID: {snapshot.user.main_number}{snapshot.profile.is_admin ? ' • Admin' : ''}</span>
             </div>
-            <Icon name="settings" size={18} />
+            <Icon name="chevron" size={18} />
           </button>
         </div>
       </aside>
@@ -2470,7 +2500,7 @@ export function Workspace({
             refreshChats={refreshChats}
             refreshSnapshot={refreshSnapshot}
             onBack={() => setActiveKey(null)}
-            onOpenSettings={() => setModal({ type: 'settings' })}
+            onOpenSettings={() => setModal({ type: 'settings', section: 'appearance' })}
             onOpenGroups={() => setModal({ type: 'groups' })}
             onOpenContactCard={(n) => setContactCardOpen(n)}
             onOpenSecurity={(n) => setSecurityNumberOpen(n)}
@@ -2480,14 +2510,13 @@ export function Workspace({
           <div className="welcome-pane">
             <img src="/logo-light.svg" alt="" width={54} height={54} />
             <h2>SQUALL</h2>
-            <p className="muted">Wähle links einen Chat aus oder starte einen neuen Chat. Nachrichten sind Ende-zu-Ende verschlüsselt.</p>
+            <p className="muted">{t('Wähle links einen Chat aus oder starte einen neuen Chat. Nachrichten sind Ende-zu-Ende verschlüsselt.')}</p>
             <div className="row-gap">
-              <button className="btn primary" onClick={() => setModal({ type: 'newChat' })}><Icon name="plus" size={16} /> Neuer Chat</button>
-              <button className="btn secondary" onClick={() => setModal({ type: 'qr' })}><Icon name="qr" size={16} /> Mein QR-Code</button>
-              <button className="btn secondary" onClick={() => setModal({ type: 'settings' })}><Icon name="settings" size={16} /> Einstellungen</button>
+              <button className="btn primary" onClick={() => setModal({ type: 'newChat' })}><Icon name="plus" size={16} /> {t('Neuer Chat')}</button>
+              <button className="btn secondary" onClick={() => setModal({ type: 'qr' })}><Icon name="qr" size={16} /> {t('Mein QR-Code')}</button>
             </div>
             {snapshot.sandboxDisabled && (
-              <div className="sandbox-warning compact">Chromium-Sandbox ist auf diesem System deaktiviert – siehe Einstellungen/README (AppArmor-Profil).</div>
+              <div className="sandbox-warning compact">{t('Chromium-Sandbox ist auf diesem System deaktiviert – siehe Einstellungen/README (AppArmor-Profil).')}</div>
             )}
           </div>
         )}
@@ -2495,6 +2524,7 @@ export function Workspace({
 
       {modal?.type === 'settings' && (
         <SettingsPanel
+          initialSection={modal.section}
           snapshot={snapshot}
           boot={boot}
           showToast={showToast}

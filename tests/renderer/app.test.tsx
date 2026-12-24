@@ -39,7 +39,7 @@ function makeSnapshot(): AppSnapshot {
     user: { id: 'u1', username: 'alex', main_number: '12345678' },
     profile: { id: 'u1', username: 'alex', main_number: '12345678', public_key: 'pk' },
     settings: {
-      theme: 'system', fontSize: 14.5, bubbleSize: 65, chatTheme: 'default', bubbleColor: '',
+      theme: 'system', language: 'de', fontSize: 14.5, bubbleSize: 65, chatTheme: 'default', bubbleColor: '',
       padding: false, watermark: false, notificationsEnabled: true, messagePreview: false, muteMessages: false,
       closeToTray: true, autoStart: false, autoUnlock: false, autoLockMinutes: 0, deadman: 'off'
     },

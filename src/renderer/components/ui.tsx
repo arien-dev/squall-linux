@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { locale, t } from '../i18n';
 
 export type IconName =
   | 'lock'
@@ -30,6 +31,8 @@ export type IconName =
   | 'calendar'
   | 'link'
   | 'back'
+  | 'sun'
+  | 'moon'
   | 'info';
 
 const PATHS: Record<IconName, React.ReactNode> = {
@@ -62,6 +65,8 @@ const PATHS: Record<IconName, React.ReactNode> = {
   calendar: <><rect x="4" y="5" width="16" height="16" rx="2" /><path d="M4 10h16M8 3v4M16 3v4" /></>,
   link: <><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1" /><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1" /></>,
   back: <><path d="M15 6l-6 6 6 6" /></>,
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>,
+  moon: <><path d="M20 14.5A8 8 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" /></>,
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v.5" /></>
 };
 
@@ -97,12 +102,45 @@ export function Modal({ title, onClose, children, width, footer }: { title: stri
   );
 }
 
+const avatarCache = new Map<string, string>();
+const avatarFailed = new Set<string>();
+
 export function Avatar({ name, url, size = 40 }: { name: string; url?: string | null; size?: number }) {
   const initials = String(name || '?').trim().slice(0, 2).toUpperCase() || '?';
-  const safeUrl = url && /^(https?:\/\/|data:image\/)/i.test(url) ? url : null;
+  const external = url && /^https?:\/\//i.test(url) ? url : null;
+  const direct = url && /^data:image\//i.test(url) ? url : null;
+  const [src, setSrc] = useState<string | null>(direct || (external ? avatarCache.get(external) || null : null));
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    if (direct) { setSrc(direct); return; }
+    if (!external) { setSrc(null); return; }
+    const cached = avatarCache.get(external);
+    if (cached) { setSrc(cached); return; }
+    if (avatarFailed.has(external)) { setSrc(null); setFailed(true); return; }
+    setSrc(null);
+    const fetchImage = (window as unknown as { squall?: { fetchImage?: (u: string) => Promise<{ ok: boolean; dataUrl?: string }> } }).squall?.fetchImage;
+    if (typeof fetchImage !== 'function') { setFailed(true); return; }
+    let active = true;
+    void Promise.resolve(fetchImage(external)).then((res) => {
+      if (!active) return;
+      if (res?.ok && res.dataUrl) {
+        avatarCache.set(external, res.dataUrl);
+        setSrc(res.dataUrl);
+      } else {
+        avatarFailed.add(external);
+        setFailed(true);
+      }
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [url]);
+
   return (
     <div className="avatar" style={{ width: size, height: size, fontSize: Math.max(11, size * 0.34) }}>
-      {safeUrl ? <img src={safeUrl} alt="" referrerPolicy="no-referrer" /> : initials}
+      {src && !failed ? (
+        <img src={src} alt="" referrerPolicy="no-referrer" onError={() => { setFailed(true); if (external) avatarFailed.add(external); }} />
+      ) : initials}
     </div>
   );
 }
@@ -119,7 +157,7 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
 
 export function formatTime(ts: number): string {
   try {
-    return new Date(ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    return new Date(ts).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
   } catch {
     return '';
   }
@@ -127,7 +165,7 @@ export function formatTime(ts: number): string {
 
 export function formatDateTime(ts: number): string {
   try {
-    return new Date(ts).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return new Date(ts).toLocaleString(locale(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   } catch {
     return '';
   }
@@ -138,9 +176,9 @@ export function formatDay(ts: number): string {
     const d = new Date(ts);
     const today = new Date();
     const yesterday = new Date(today.getTime() - 86400000);
-    if (d.toDateString() === today.toDateString()) return 'Heute';
-    if (d.toDateString() === yesterday.toDateString()) return 'Gestern';
-    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    if (d.toDateString() === today.toDateString()) return t('Heute');
+    if (d.toDateString() === yesterday.toDateString()) return t('Gestern');
+    return d.toLocaleDateString(locale(), { day: '2-digit', month: '2-digit', year: 'numeric' });
   } catch {
     return '';
   }
