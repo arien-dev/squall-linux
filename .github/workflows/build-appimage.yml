@@ -44,7 +44,7 @@ jobs:
       - name: Build AppImage and checksum
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm run dist:linux -- --publish never
+        run: npm run dist:linux
 
       - name: Verify checksum
         run: |
@@ -69,9 +69,8 @@ jobs:
         with:
           name: SQUALL ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
           body: |
-            ## Änderungen in 3.3.0
+            ## Änderungen in 3.3.1
 
             - Automatische Update-Prüfung gegen die neuesten GitHub-Releases (beim Start und alle 6 Stunden)
             - Update-Dialog mit „Überspringen“ oder „Herunterladen & starten“
@@ -79,6 +78,9 @@ jobs:
             - Update-Hinweis aus dem Release-Text per `{{APPINFO: Nachricht}}` – wird nur angezeigt, wenn im Release vorhanden
             - Fortschrittsanzeige beim Download und „Erneut versuchen“ bei Fehlern
             - Übersprungene Version wird gespeichert und erst beim nächsten Release wieder angeboten
+            - Release-Pipeline erstellt Releases zuverlässig mit Beschreibung und Anhang
+
+            {{APPINFO: Diese Version bringt automatische Updates mit. Bitte aktualisiere einmalig manuell – danach werden neue Versionen direkt in der App angeboten.}}
 
             ## Installation
 

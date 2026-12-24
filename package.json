@@ -1,6 +1,6 @@
 {
   "name": "squall-desktop",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "private": true,
   "description": "SQUALL – Linux-Desktop-App (Electron) für den E2EE-Messenger",
   "author": "SQUALL",
@@ -15,8 +15,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "dist:linux": "npm run build && electron-builder --linux AppImage --x64 && node scripts/sha256.mjs",
-    "dist:linux:arm64": "npm run build && electron-builder --linux AppImage --arm64 && node scripts/sha256.mjs"
+    "dist:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never && node scripts/sha256.mjs",
+    "dist:linux:arm64": "npm run build && electron-builder --linux AppImage --arm64 --publish never && node scripts/sha256.mjs"
   },
   "dependencies": {
     "jsqr": "^1.4.0",
