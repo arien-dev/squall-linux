@@ -351,6 +351,9 @@ export function CallApp() {
     if (!current) return;
     setError('');
     stopRingtone();
+    if (current.compactIncoming) {
+      try { await window.squallCall.expand(); } catch { /* ignore */ }
+    }
     const ok = await startLocalMedia();
     if (!ok) {
       await finishCall('answer_failed');
@@ -591,6 +594,35 @@ export function CallApp() {
     );
   }
   if (!call || !init) return null;
+
+  if (phase === 'incoming' && init.compactIncoming) {
+    return (
+      <div className="call-compact">
+        <div className="call-compact-top">
+          <span className="call-compact-badge"><Icon name="lock" size={11} /> E2E</span>
+          <span className="call-compact-type"><Icon name={isVideo ? 'video' : 'phone'} size={13} /> {isGroup ? 'Gruppe' : isVideo ? 'Video' : 'Anruf'}</span>
+        </div>
+        <div className="call-compact-body">
+          <span className="call-compact-avatar">{call.peerName.slice(0, 2).toUpperCase()}</span>
+          <div className="call-compact-text">
+            <span className="call-compact-label">{isGroup ? 'Gruppenanruf in' : 'Anruf von'}</span>
+            <strong className="call-compact-name">{call.peerName}</strong>
+            <span className="call-compact-ring">{ringLeft} s</span>
+          </div>
+        </div>
+        <div className="call-compact-actions">
+          <button className="call-compact-btn decline" onClick={() => void declineCall()} aria-label="Ablehnen">
+            <span className="call-compact-icon"><Icon name="phone" size={20} /></span>
+            <span>Ablehnen</span>
+          </button>
+          <button className="call-compact-btn accept" onClick={() => void acceptCall()} aria-label="Annehmen">
+            <span className="call-compact-icon"><Icon name="phone" size={20} /></span>
+            <span>Annehmen</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const groupTiles = isGroup ? otherMembers.filter((p) => p !== selfNumber) : [];
   const showGrid = isGroup;

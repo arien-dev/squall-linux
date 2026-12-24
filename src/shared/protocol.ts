@@ -202,6 +202,7 @@ export const CALL_CHANNELS = {
   sendEnd: 'call:sendEnd',
   finish: 'call:finish',
   close: 'call:close',
+  expand: 'call:expand',
   event: 'call:event'
 } as const;
 
@@ -216,7 +217,8 @@ export const CALL_IPC_SCHEMAS = {
     toAllMembers: z.boolean().optional()
   }),
   'call:finish': z.object({ reason: z.string().max(60).optional() }),
-  'call:close': z.undefined().optional()
+  'call:close': z.undefined().optional(),
+  'call:expand': z.undefined().optional()
 } as const;
 
 export type CallIpcChannel = keyof typeof CALL_IPC_SCHEMAS;
@@ -304,6 +306,7 @@ export interface CallInit {
   queuedOffers: Array<{ peer: string; sdp: unknown }>;
   names: Record<string, string>;
   muted?: boolean;
+  compactIncoming?: boolean;
 }
 
 export interface CallEventMessage {
@@ -429,5 +432,6 @@ export interface SquallCallBridge {
   sendEnd(peer: string | null, reason: string, toAllMembers?: boolean): Promise<{ ok: boolean }>;
   finish(reason?: string): Promise<{ ok: boolean }>;
   close(): Promise<{ ok: boolean }>;
+  expand(): Promise<{ ok: boolean }>;
   onEvent(listener: (event: CallEventMessage) => void): () => void;
 }

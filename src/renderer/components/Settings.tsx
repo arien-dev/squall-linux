@@ -207,6 +207,7 @@ export function SettingsPanel({
     { key: 'profile', label: 'Profil' },
     { key: 'appearance', label: 'Darstellung' },
     { key: 'notifications', label: 'Benachrichtigungen' },
+    { key: 'calls', label: 'Anrufe' },
     { key: 'security', label: 'Sicherheit' },
     ...(snapshot.profile.is_admin ? [{ key: 'admin', label: 'Admin-Dashboard' }] : []),
     { key: 'linux', label: 'Linux-Integration' },
@@ -375,6 +376,20 @@ export function SettingsPanel({
                   <span className="muted small">Status: {boot.notificationsSupported ? 'aktiv (Systemdienst)' : 'vom System nicht unterstützt'}</span>
                 </div>
                 {notifStatus && <div className="status-line">{notifStatus}</div>}
+              </div>
+            </>
+          )}
+
+          {section === 'calls' && (
+            <>
+              <h3>{t('Anrufe')}</h3>
+              <div className="settings-card">
+                <Toggle
+                  checked={s.callFullscreen}
+                  onChange={(v) => void updateSetting({ callFullscreen: v }, v ? 'Anrufe werden im Vollbild geöffnet.' : 'Anrufe werden im normalen Fenster geöffnet.')}
+                  label={t('Anrufe im Vollbild öffnen')}
+                />
+                <p className="muted small">{t('Standardmäßig öffnen Anrufe in einem normalen Fenster. Eingehende Anrufe erscheinen zuerst als kompakter Hinweis oben rechts; nach dem Annehmen öffnet sich das Anruffenster. Mit dieser Option starten Anrufe direkt im Vollbild.')}</p>
               </div>
             </>
           )}

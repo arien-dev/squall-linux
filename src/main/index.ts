@@ -454,19 +454,38 @@ async function openCallWindow(init: CallInit): Promise<void> {
     display = screen.getPrimaryDisplay();
   }
   const bounds = display.bounds;
+  const work = display.workArea;
+  const fullscreen = ctrl?.getCallFullscreen?.() ?? false;
+  const compactIncoming = init.call.phase === 'incoming' && !fullscreen;
+  init.compactIncoming = compactIncoming;
+  const compactSize = 320;
+  const normalWidth = Math.max(320, Math.min(960, work.width - 24));
+  const normalHeight = Math.max(320, Math.min(640, work.height - 24));
+  const winWidth = compactIncoming ? compactSize : fullscreen ? bounds.width : normalWidth;
+  const winHeight = compactIncoming ? compactSize : fullscreen ? bounds.height : normalHeight;
+  const winX = compactIncoming
+    ? work.x + work.width - compactSize - 16
+    : fullscreen
+      ? bounds.x
+      : work.x + Math.max(0, Math.floor((work.width - normalWidth) / 2));
+  const winY = compactIncoming
+    ? work.y + 16
+    : fullscreen
+      ? bounds.y
+      : work.y + Math.max(0, Math.floor((work.height - normalHeight) / 2));
   const win = new BrowserWindow({
-    x: bounds.x,
-    y: bounds.y,
-    width: bounds.width,
-    height: bounds.height,
+    x: winX,
+    y: winY,
+    width: winWidth,
+    height: winHeight,
     show: false,
-    fullscreen: true,
-    alwaysOnTop: true,
-    skipTaskbar: false,
-    resizable: false,
+    fullscreen,
+    alwaysOnTop: fullscreen || compactIncoming,
+    skipTaskbar: compactIncoming,
+    resizable: !compactIncoming,
     minimizable: true,
-    maximizable: false,
-    backgroundColor: '#000000',
+    maximizable: !compactIncoming,
+    backgroundColor: compactIncoming ? '#1c1c1e' : '#000000',
     title: 'SQUALL Anruf',
     icon: iconPath('256x256.png'),
     autoHideMenuBar: true,
@@ -484,19 +503,30 @@ async function openCallWindow(init: CallInit): Promise<void> {
   callWindow = win;
   win.setMenuBarVisibility(false);
   hardenWebContents(win.webContents);
+  if (!compactIncoming && !fullscreen) {
+    try {
+      const minW = Math.min(720, normalWidth);
+      const minH = Math.min(520, normalHeight);
+      win.setMinimumSize(minW, minH);
+    } catch {
+      // ignore
+    }
+  }
   win.once('ready-to-show', () => {
     if (callWindow !== win || win.isDestroyed()) return;
     win.show();
     win.moveTop();
-    try {
-      win.setAlwaysOnTop(true);
+    if (fullscreen || compactIncoming) {
       try {
-        win.setAlwaysOnTop(true, 'screen-saver');
+        win.setAlwaysOnTop(true);
+        try {
+          win.setAlwaysOnTop(true, 'screen-saver');
+        } catch {
+          // X11-Verfeinerung optional
+        }
       } catch {
-        // X11-Verfeinerung optional
+        // ignore
       }
-    } catch {
-      // ignore
     }
     win.focus();
     win.flashFrame(true);
@@ -535,6 +565,38 @@ async function openCallWindow(init: CallInit): Promise<void> {
   if (devServerUrl) void win.loadURL(`${devServerUrl}/call.html`);
   else void win.loadURL('app://squall/call.html');
   void init;
+}
+
+function expandCallWindow(): void {
+  const win = callWindow;
+  if (!win || win.isDestroyed()) return;
+  const fullscreen = ctrl?.getCallFullscreen?.() ?? false;
+  try {
+    const display = screen.getDisplayMatching(win.getBounds());
+    const work = display.workArea;
+    const width = Math.max(320, Math.min(960, work.width - 24));
+    const height = Math.max(320, Math.min(640, work.height - 24));
+    win.setSkipTaskbar(false);
+    win.setResizable(true);
+    win.setMaximizable(true);
+    if (fullscreen) {
+      win.setAlwaysOnTop(true);
+      win.setFullScreen(true);
+      win.show();
+      win.focus();
+      return;
+    }
+    win.setFullScreen(false);
+    win.setSize(width, height);
+    win.center();
+    win.setMinimumSize(Math.min(720, width), Math.min(520, height));
+    win.setAlwaysOnTop(false);
+    win.show();
+    win.moveTop();
+    win.focus();
+  } catch {
+    // ignore
+  }
 }
 
 function closeCallWindow(): void {
@@ -671,6 +733,7 @@ async function start(): Promise<void> {
       const frameUrl = event.senderFrame?.url || event.sender.getURL();
       return isOwnUrl(frameUrl);
     },
+    expandCallWindow: () => expandCallWindow(),
     testNotification: async () => {
       if (!Notification.isSupported()) return { ok: false, supported: false };
       try {

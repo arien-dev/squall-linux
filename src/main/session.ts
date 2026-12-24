@@ -97,6 +97,7 @@ export function defaultSettings(): AppSettings {
     closeToTray: true,
     autoStart: false,
     autoUnlock: false,
+    callFullscreen: false,
     autoLockMinutes: 0,
     deadman: 'off'
   };
@@ -1021,7 +1022,7 @@ export class SquallSession {
       const v = patch.bubbleColor.trim();
       s.bubbleColor = /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '';
     }
-    for (const key of ['padding', 'watermark', 'notificationsEnabled', 'messagePreview', 'muteMessages', 'closeToTray', 'autoStart', 'autoUnlock'] as const) {
+    for (const key of ['padding', 'watermark', 'notificationsEnabled', 'messagePreview', 'muteMessages', 'closeToTray', 'autoStart', 'autoUnlock', 'callFullscreen'] as const) {
       if (typeof patch[key] === 'boolean') {
         if (key === 'autoStart') continue;
         if (key === 'autoUnlock' && patch[key] === true) {
@@ -3196,6 +3197,10 @@ export class SquallSession {
 
   getCallInit(): CallInit | null {
     return this.callManager?.getCallWindowInit() ?? null;
+  }
+
+  getCallFullscreen(): boolean {
+    return !!this.vaultData?.settings.callFullscreen;
   }
 
   async callSendOffer(peer: string, sdp: unknown): Promise<{ ok: boolean }> {

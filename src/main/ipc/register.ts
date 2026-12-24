@@ -7,6 +7,7 @@ export interface IpcDeps {
   isTrustedSender: (event: Electron.IpcMainInvokeEvent) => boolean;
   isTrustedCallSender: (event: Electron.IpcMainInvokeEvent) => boolean;
   testNotification: () => Promise<{ ok: boolean; supported: boolean }>;
+  expandCallWindow: () => void;
   updater: UpdateManager;
 }
 
@@ -148,4 +149,5 @@ export function registerIpc(session: SquallSession, deps: IpcDeps): void {
   handleCall('call:sendEnd', ({ peer, reason, toAllMembers }) => session.callSendEnd(peer ?? null, reason, toAllMembers));
   handleCall('call:finish', ({ reason }) => session.callFinish(reason));
   handleCall('call:close', () => ({ ok: true }));
+  handleCall('call:expand', () => { deps.expandCallWindow(); return { ok: true }; });
 }

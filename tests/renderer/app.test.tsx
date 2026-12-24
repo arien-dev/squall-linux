@@ -41,7 +41,7 @@ function makeSnapshot(): AppSnapshot {
     settings: {
       theme: 'system', language: 'de', fontSize: 14.5, bubbleSize: 65, chatTheme: 'default', bubbleColor: '',
       padding: false, watermark: false, notificationsEnabled: true, messagePreview: false, muteMessages: false,
-      closeToTray: true, autoStart: false, autoUnlock: false, autoLockMinutes: 0, deadman: 'off'
+      closeToTray: true, autoStart: false, autoUnlock: false, callFullscreen: false, autoLockMinutes: 0, deadman: 'off'
     },
     contacts: [], groups: [], chats: [], burners: [], connection: 'connected',
     sandboxDisabled: false, platform: 'linux', version: '3.1.0', packaged: true,

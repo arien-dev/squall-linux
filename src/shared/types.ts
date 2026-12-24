@@ -101,6 +101,7 @@ export interface AppSettings extends ChatDisplaySettings {
   closeToTray: boolean;
   autoStart: boolean;
   autoUnlock: boolean;
+  callFullscreen: boolean;
   autoLockMinutes: 0 | 5 | 15 | 30 | 60;
   deadman: 'off' | '24h' | '48h' | '7d';
 }

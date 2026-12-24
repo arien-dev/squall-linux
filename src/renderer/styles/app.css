@@ -426,6 +426,24 @@ html[data-theme="dark"] .badge-ok { color: #4ade80; }
 
 /* Call window */
 .call-body { background: #000; color: #fff; }
+.call-body #root { height: 100%; }
+.call-compact { position: relative; height: 100%; box-sizing: border-box; background: #1c1c1e; color: #fff; display: flex; flex-direction: column; justify-content: space-between; padding: 10px 14px 12px; overflow: hidden; }
+.call-compact-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: rgba(255, 255, 255, 0.75); }
+.call-compact-badge { display: inline-flex; align-items: center; gap: 4px; background: rgba(255, 255, 255, 0.12); padding: 2px 7px; border-radius: 999px; }
+.call-compact-type { display: inline-flex; align-items: center; gap: 4px; }
+.call-compact-body { display: flex; align-items: center; gap: 12px; min-height: 0; }
+.call-compact-avatar { width: 52px; height: 52px; flex: 0 0 52px; border-radius: 50%; background: #2c2c2e; border: 1px solid rgba(255, 255, 255, 0.16); display: inline-flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 650; }
+.call-compact-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.call-compact-label { font-size: 11px; color: rgba(255, 255, 255, 0.65); }
+.call-compact-name { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.call-compact-ring { font-size: 11px; color: rgba(255, 255, 255, 0.55); }
+.call-compact-actions { display: flex; justify-content: center; gap: 26px; }
+.call-compact-btn { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 72px; color: #fff; font-size: 10.5px; }
+.call-compact-icon { width: 42px; height: 42px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; }
+.call-compact-btn.decline .call-compact-icon { background: #ff453a; }
+.call-compact-btn.decline .call-compact-icon .ui-icon { transform: rotate(135deg); }
+.call-compact-btn.accept .call-compact-icon { background: #30d158; }
+.call-compact-btn.accept .call-compact-icon .ui-icon { transform: rotate(135deg); }
 .call-screen { position: relative; height: 100%; background: #000; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 26px 24px 22px; overflow: hidden; }
 .call-screen .muted { color: rgba(255, 255, 255, 0.6); }
 .call-top { display: flex; justify-content: space-between; width: 100%; align-items: center; gap: 10px; position: relative; z-index: 2; }

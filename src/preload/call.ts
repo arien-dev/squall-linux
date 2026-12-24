@@ -10,6 +10,7 @@ const callBridge = {
   sendEnd: (peer: string | null, reason: string, toAllMembers?: boolean) => invoke('call:sendEnd', { peer, reason, toAllMembers }),
   finish: (reason?: string) => invoke('call:finish', { reason }),
   close: () => invoke('call:close'),
+  expand: () => invoke('call:expand'),
   onEvent: (listener: (event: unknown) => void) => {
     const wrapped = (_event: unknown, payload: unknown) => listener(payload);
     ipcRenderer.on('call:event', wrapped);
