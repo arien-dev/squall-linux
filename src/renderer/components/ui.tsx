@@ -105,41 +105,54 @@ export function Modal({ title, onClose, children, width, footer }: { title: stri
 const avatarCache = new Map<string, string>();
 const avatarFailed = new Set<string>();
 
-export function Avatar({ name, url, size = 40 }: { name: string; url?: string | null; size?: number }) {
+export function clearAvatarCache(): void {
+  avatarCache.clear();
+  avatarFailed.clear();
+}
+
+/**
+ * Profilbild wird ausschließlich über den Main-Prozess (GET /api/avatars/<userId> mit Bearer-Token)
+ * als Blob geladen. Es werden keine externen URLs verwendet.
+ */
+export function Avatar({ name, userId, version, size = 40 }: { name: string; userId?: string | null; version?: string | number | null; size?: number }) {
   const initials = String(name || '?').trim().slice(0, 2).toUpperCase() || '?';
-  const external = url && /^https?:\/\//i.test(url) ? url : null;
-  const direct = url && /^data:image\//i.test(url) ? url : null;
-  const [src, setSrc] = useState<string | null>(direct || (external ? avatarCache.get(external) || null : null));
+  const id = typeof userId === 'string' && userId.trim() ? userId.trim() : null;
+  const versionKey = version == null ? '' : String(version).slice(0, 100);
+  const cacheKey = id ? `${id}|${versionKey}` : null;
+  const [src, setSrc] = useState<string | null>(cacheKey ? avatarCache.get(cacheKey) || null : null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-    if (direct) { setSrc(direct); return; }
-    if (!external) { setSrc(null); return; }
-    const cached = avatarCache.get(external);
+    if (!cacheKey) { setSrc(null); return; }
+    const cached = avatarCache.get(cacheKey);
     if (cached) { setSrc(cached); return; }
-    if (avatarFailed.has(external)) { setSrc(null); setFailed(true); return; }
+    if (avatarFailed.has(cacheKey)) { setSrc(null); setFailed(true); return; }
     setSrc(null);
-    const fetchImage = (window as unknown as { squall?: { fetchImage?: (u: string) => Promise<{ ok: boolean; dataUrl?: string }> } }).squall?.fetchImage;
-    if (typeof fetchImage !== 'function') { setFailed(true); return; }
+    const fetchAvatar = (window as unknown as { squall?: { fetchAvatar?: (userId: string, version?: string | number | null) => Promise<{ ok: boolean; dataUrl?: string }> } }).squall?.fetchAvatar;
+    if (typeof fetchAvatar !== 'function' || !id) { setFailed(true); return; }
     let active = true;
-    void Promise.resolve(fetchImage(external)).then((res) => {
+    void Promise.resolve(fetchAvatar(id, versionKey || null)).then((res) => {
       if (!active) return;
       if (res?.ok && res.dataUrl) {
-        avatarCache.set(external, res.dataUrl);
+        if (avatarCache.size > 200) {
+          const oldest = avatarCache.keys().next().value;
+          if (oldest) avatarCache.delete(oldest);
+        }
+        avatarCache.set(cacheKey, res.dataUrl);
         setSrc(res.dataUrl);
       } else {
-        avatarFailed.add(external);
+        avatarFailed.add(cacheKey);
         setFailed(true);
       }
     }).catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [url]);
+  }, [cacheKey, id, versionKey]);
 
   return (
     <div className="avatar" style={{ width: size, height: size, fontSize: Math.max(11, size * 0.34) }}>
       {src && !failed ? (
-        <img src={src} alt="" referrerPolicy="no-referrer" onError={() => { setFailed(true); if (external) avatarFailed.add(external); }} />
+        <img src={src} alt="" onError={() => { setFailed(true); if (cacheKey) avatarFailed.add(cacheKey); }} />
       ) : initials}
     </div>
   );

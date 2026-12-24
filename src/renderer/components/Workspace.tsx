@@ -12,8 +12,9 @@ import {
   formatEventDate,
   parseMapCoordsFromUrl
 } from '../../shared/links';
+import { MAX_UPLOAD_BYTES, MEDIA_OVERHEAD_BYTES, sqf1PaddedLength } from '../../shared/cryptoUtils';
 import { AdminPanel, SettingsPanel, SupportPanel } from './Settings';
-import { Avatar, Icon, Modal, Toggle, formatBytes, formatDateTime, formatDay, formatTime, type IconName } from './ui';
+import { Avatar, Icon, Modal, Toggle, clearAvatarCache, formatBytes, formatDateTime, formatDay, formatTime, type IconName } from './ui';
 import type { SecurityNumberInfo } from '../../shared/protocol';
 import { t } from '../i18n';
 
@@ -43,7 +44,6 @@ type ModalKind =
   | { type: 'emergency' }
   | null;
 
-const MAX_PLAINTEXT_UPLOAD_BYTES = 25 * 1024 * 1024 - 28;
 
 export function displayNameFor(contact: ContactRecord | undefined | null, fallback?: string): string {
   if (!contact) return fallback || 'Unbekannt';
@@ -63,7 +63,8 @@ export function dedupeContacts(list: ContactRecord[]): ContactRecord[] {
       ...c,
       number,
       nickname: c.nickname || prev.nickname,
-      avatarUrl: c.avatarUrl || prev.avatarUrl,
+      userId: c.userId || prev.userId,
+      avatarUpdatedAt: c.avatarUpdatedAt || prev.avatarUpdatedAt,
       displayName: c.displayName || prev.displayName,
       username: c.username || prev.username,
       bio: c.bio || prev.bio,
@@ -582,7 +583,7 @@ function MessageBubble({
 
   return (
     <div className={`message-row ${msg.own ? 'own' : ''} ${msg.status === 'failed' ? 'failed' : ''}`}>
-      {!msg.own && isGroup && <Avatar name={contact ? displayNameFor(contact, msg.senderNumber) : msg.senderNumber} url={contact?.avatarUrl} size={26} />}
+      {!msg.own && isGroup && <Avatar name={contact ? displayNameFor(contact, msg.senderNumber) : msg.senderNumber} userId={contact?.userId} version={contact?.avatarUpdatedAt} size={26} />}
       <div className={`bubble ${msg.own ? 'own' : ''} ${msg.kind === 'file' || msg.kind === 'voice' ? 'media' : ''}`}>
         {senderLabel && <div className="bubble-sender">{senderLabel}</div>}
         <button className="copy-btn" title="Text kopieren" aria-label="Text kopieren" onClick={() => { if (msg.text) void window.squall.copyText(msg.text); }}><Icon name="copy" size={12} /></button>
@@ -790,7 +791,7 @@ function ContactCardModal({ number, contact, snapshot, onClose, showToast, refre
   return (
     <Modal title="Kontaktkarte" onClose={onClose} width={640}>
       <div className="contact-head">
-        <Avatar name={contact ? displayNameFor(contact, number) : number} url={contact?.avatarUrl} size={64} />
+        <Avatar name={contact ? displayNameFor(contact, number) : number} userId={contact?.userId} version={contact?.avatarUpdatedAt} size={64} />
         <div className="contact-info">
           <h3>{contact ? displayNameFor(contact, number) : number}</h3>
           <div className="muted small">ID: {contact?.number || number}{contact?.username ? ` • @${contact.username}` : ''}</div>
@@ -1386,7 +1387,7 @@ function ChatView({
   const acceptAttachment = async (info: AttachmentInfo | null) => {
     setAttachmentError('');
     if (!info) return;
-    if (info.size > MAX_PLAINTEXT_UPLOAD_BYTES) {
+    if (sqf1PaddedLength(info.size) + MEDIA_OVERHEAD_BYTES > MAX_UPLOAD_BYTES) {
       setAttachmentError('Datei ist zu groß (max. 25 MB).');
       showToast('Datei ist zu groß (max. 25 MB).', true);
       return;
@@ -1578,7 +1579,7 @@ function ChatView({
     <div className="chat-view" onDragOver={(e) => { e.preventDefault(); if (!isGroup) setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={(e) => void onDrop(e)}>
       <header className="chat-header">
         <button className="icon-btn back-btn" onClick={onBack} aria-label={t('Zurück')}><Icon name="back" /></button>
-        <Avatar name={peerName} url={contact?.avatarUrl} size={40} />
+        <Avatar name={peerName} userId={contact?.userId} version={contact?.avatarUpdatedAt} size={40} />
         <div className="chat-title">
           <strong>{peerName}</strong>
           <span className="muted small">
@@ -2190,7 +2191,7 @@ function NewChatModal({ initialQuery, showToast, refreshAll, onOpenContact, onOp
       {error && <div className="status-line error">{error}</div>}
       {profile && (
         <div className="profile-preview card">
-          <Avatar name={String(profile.display_name || profile.username || profile.number || '?')} url={profile.avatar_url ? String(profile.avatar_url) : null} size={52} />
+          <Avatar name={String(profile.display_name || profile.username || profile.number || '?')} userId={profile.id ? String(profile.id) : null} version={profile.avatar_updated_at ? String(profile.avatar_updated_at) : null} size={52} />
           <div>
             <strong>{String(profile.display_name || profile.username || profile.number || '')}</strong>
             <div className="muted small">ID: {String(profile.number || '')}{profile.username ? ` • @${String(profile.username)}` : ''}</div>
@@ -2239,6 +2240,11 @@ export function Workspace({
   const [securityNumberOpen, setSecurityNumberOpen] = useState<string | null>(null);
   const [contactCardOpen, setContactCardOpen] = useState<string | null>(null);
 
+  // Renderer-Avatar-Cache bei Kontowechsel leeren.
+  useEffect(() => {
+    clearAvatarCache();
+  }, [snapshot.user.id]);
+
   const directChats = useMemo(() => chats.filter((c) => c.type === 'direct'), [chats]);
   const groupChats = useMemo(() => chats.filter((c) => c.type === 'group'), [chats]);
   const contacts = useMemo(() => dedupeContacts(snapshot.contacts), [snapshot.contacts]);
@@ -2273,7 +2279,7 @@ export function Workspace({
     else if (target === 'chat' && peer) {
       const p = peer.trim();
       if (p.startsWith('grp-')) { openChat(`grp:${p}`); }
-      else if (p === 'support' || p === '11111111' || p === '111111' || p === '000000' || p === '00000000') { openChat('support'); }
+      else if (p === 'support' || p === '11111111') { openChat('support'); }
       else {
         const known = contacts.find((c) => c.number === p || c.username?.toLowerCase() === p.toLowerCase());
         if (known) openChat(known.number);
@@ -2398,7 +2404,7 @@ export function Workspace({
                 const name = c.name || displayNameFor(contact, c.key);
                 return (
                   <button key={c.key} className={`list-row ${activeKey === c.key ? 'active' : ''}`} onClick={() => openChat(c.key)}>
-                    <Avatar name={name} url={contact?.avatarUrl || c.avatarUrl} size={42} />
+                    <Avatar name={name} userId={contact?.userId || c.userId} version={contact?.avatarUpdatedAt || c.avatarUpdatedAt} size={42} />
                     <div className="list-main">
                       <div className="list-top">
                         <strong>{name}</strong>
@@ -2426,7 +2432,7 @@ export function Workspace({
               })}
               {contactsWithoutChat.map((c) => (
                 <button key={c.number} className={`list-row ${activeKey === c.number ? 'active' : ''}`} onClick={() => openChat(c.number)}>
-                  <Avatar name={displayNameFor(c, c.number)} url={c.avatarUrl} size={42} />
+                  <Avatar name={displayNameFor(c, c.number)} userId={c.userId} version={c.avatarUpdatedAt} size={42} />
                   <div className="list-main">
                     <div className="list-top"><strong>{displayNameFor(c, c.number)}</strong></div>
                     <div className="list-bottom"><span className="muted small ellipsis">{t('Kontakt – noch keine Nachricht')}</span></div>
@@ -2450,7 +2456,7 @@ export function Workspace({
               {filteredContacts.length === 0 && <div className="sidebar-empty muted small">{t('Keine Kontakte. Füge über „Neuer Chat“ einen Kontakt hinzu.')}</div>}
               {filteredContacts.map((c) => (
                 <button key={c.number} className="list-row" onClick={() => openChat(c.number)} onDoubleClick={() => setContactCardOpen(c.number)}>
-                  <Avatar name={displayNameFor(c, c.number)} url={c.avatarUrl} size={42} />
+                  <Avatar name={displayNameFor(c, c.number)} userId={c.userId} version={c.avatarUpdatedAt} size={42} />
                   <div className="list-main">
                     <div className="list-top"><strong>{displayNameFor(c, c.number)}</strong>{c.keyChanged && <span className="badge badge-danger">{t('Geändert')}</span>}</div>
                     <div className="list-bottom"><span className="muted small ellipsis">ID: {c.number}{c.username ? ` • @${c.username}` : ''}</span></div>
@@ -2477,7 +2483,7 @@ export function Workspace({
         </div>
         <div className="sidebar-foot">
           <button className="profile-btn" onClick={() => setModal({ type: 'settings', section: 'profile' })} title={t('Profil-Einstellungen')}>
-            <Avatar name={snapshot.profile.display_name || snapshot.profile.username || snapshot.user.username} url={snapshot.profile.avatar_url} size={38} />
+            <Avatar name={snapshot.profile.display_name || snapshot.profile.username || snapshot.user.username} userId={snapshot.user.id} version={snapshot.profile.avatar_updated_at} size={38} />
             <div className="profile-meta">
               <strong>{snapshot.profile.display_name || snapshot.profile.username || snapshot.user.username}</strong>
               <span className="muted small">ID: {snapshot.user.main_number}{snapshot.profile.is_admin ? ' • Admin' : ''}</span>
@@ -2542,7 +2548,6 @@ export function Workspace({
           showToast={showToast}
           reloadTick={reloadTick}
           onClose={() => setModal(null)}
-          onOpenChat={(number) => { setModal(null); openChat(number); }}
         />
       )}
       {modal?.type === 'newChat' && (

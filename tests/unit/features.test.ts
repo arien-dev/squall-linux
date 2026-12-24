@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -8,6 +8,10 @@ import {
   NotificationDeduper,
   normalizePreviewText
 } from '../../src/main/notifications/content';
+import { sanitizeIceConfig } from '../../src/main/calls/ice';
+import { buildWsTicketUrl, resolveBaseUrl, resolveTokenExpiry, TOKEN_TTL_MS, tokenExpiryFromJwt } from '../../src/main/api/client';
+import { PrefsAndSafetyStore, stripLegacyPasskeyFields } from '../../src/main/vault/safety';
+import { isEncryptedSupportTicket } from '../../src/main/supportTickets';
 import {
   buildEventSummaryText,
   buildLocationSummaryText,
@@ -47,24 +51,29 @@ describe('Benachrichtigungen', () => {
   const base = {
     chatType: 'direct' as const,
     chatKey: '22222222',
-    titleName: 'Alex',
-    senderKnown: true,
     messageId: 'm1',
-    previewText: '  Hallo   Welt  ',
-    previewEnabled: false,
     unlocked: true,
     muted: false,
     chatVisibleFocused: false
   };
-  it('Vorschau nur bei aktivierter Einstellung und entsperrtem Vault, max. 140 Zeichen', () => {
-    const noPreview = buildMessageNotification(base);
-    expect(noPreview.suppress).toBe(false);
-    expect(noPreview.body).toBe('Neue Nachricht');
-    const withPreview = buildMessageNotification({ ...base, previewEnabled: true });
-    expect(withPreview.body).toBe('Hallo Welt');
-    const long = buildMessageNotification({ ...base, previewEnabled: true, previewText: 'a'.repeat(200) });
-    expect(long.body.length).toBe(140);
-    expect(long.body.endsWith('…')).toBe(true);
+  it('zeigt niemals Namen, Nummern oder Nachrichtentexte (auch nicht bei Alt-Feldern)', () => {
+    const input = {
+      ...base,
+      titleName: 'Alex',
+      senderKnown: true,
+      previewText: '  Hallo   Welt  ',
+      previewEnabled: true,
+      groupName: 'Team'
+    } as unknown as Parameters<typeof buildMessageNotification>[0];
+    const n = buildMessageNotification(input);
+    expect(n.suppress).toBe(false);
+    expect(n.title).toBe('SQUALL');
+    expect(n.body).toBe('Neue Nachricht');
+    const raw = JSON.stringify(n);
+    expect(raw).not.toContain('Alex');
+    expect(raw).not.toContain('22222222');
+    expect(raw).not.toContain('Hallo');
+    expect(raw).not.toContain('Team');
     expect(normalizePreviewText('x\n\ty', 10)).toBe('x y');
   });
   it('unterdrückt bei gesperrt, stumm, sichtbarem Chat und Dedup', () => {
@@ -76,21 +85,109 @@ describe('Benachrichtigungen', () => {
     expect(buildMessageNotification({ ...base, dedupe, nowMs: 2000 }).suppress).toBe(true);
     expect(buildMessageNotification({ ...base, dedupe, nowMs: 17000 }).suppress).toBe(false);
   });
-  it('Gruppe ohne bekannten Absender keine Vorschau, Support-Titel', () => {
-    const g = buildMessageNotification({ ...base, chatType: 'group', chatKey: 'grp:1', groupName: 'Team', senderKnown: false, previewEnabled: true });
-    expect(g.body).toBe('Neue Nachricht in Team');
+  it('Gruppe und Support bleiben generisch', () => {
+    const g = buildMessageNotification({ ...base, chatType: 'group', chatKey: 'grp:1' });
+    expect(g.title).toBe('SQUALL');
+    expect(g.body).toBe('Neue Nachricht');
     const s = buildMessageNotification({ ...base, chatType: 'support', chatKey: 'support' });
-    expect(s.title).toContain('Support');
+    expect(s.title).toBe('SQUALL');
+    expect(s.body).toBe('Neue Support-Aktualisierung');
   });
-  it('Anrufbenachrichtigung enthält keine Call-ID/SDP und ist kritisch + still', () => {
+  it('Anrufbenachrichtigung enthält keinen Namen und keine Call-ID/SDP, kritisch + still', () => {
     const n = buildCallNotification('Alex');
     expect(n.title).toBe('SQUALL Anruf');
-    expect(n.body).toBe('Eingehender Anruf von Alex');
+    expect(n.body).toBe('Eingehender Anruf');
+    expect(JSON.stringify(n)).not.toMatch(/Alex|callId|sdp|candidate/i);
     expect(n.urgency).toBe('critical');
     expect(n.silent).toBe(true);
     expect(n.timeoutType).toBe('default');
-    expect(JSON.stringify(n)).not.toMatch(/callId|sdp|candidate/i);
     expect(buildCallNotification('').body).toBe('Eingehender Anruf');
+  });
+});
+
+describe('Transport, ICE und WebSocket-Ticket', () => {
+  it('filtert Google-STUN und Zugangsdaten in URLs, setzt relay bei relayRecommended', () => {
+    const cfg = sanitizeIceConfig({
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.google.com:19302' },
+        { urls: 'turn:turn.example.org:3478?transport=udp', username: 'nutzer', credential: 'geheim' },
+        { urls: 'turns:user:pass@turn.example.org:5349' },
+        { urls: 'http://evil.example/x' }
+      ],
+      relay_recommended: true
+    });
+    expect(cfg.relayRecommended).toBe(true);
+    expect(cfg.iceTransportPolicy).toBe('relay');
+    expect(cfg.iceServers).toEqual([
+      { urls: 'turn:turn.example.org:3478?transport=udp', username: 'nutzer', credential: 'geheim' }
+    ]);
+    const plain = sanitizeIceConfig({ iceServers: [{ urls: 'stun:stun.example.org:3478' }] });
+    expect(plain.iceTransportPolicy).toBe('all');
+    expect(plain.relayRecommended).toBe(false);
+  });
+  it('WebSocket-URL nutzt kurzlebiges Ticket und nie das Langzeit-Token', () => {
+    const token = 'langzeit-jwt-token';
+    const url = buildWsTicketUrl('https://squall.arien-dev.de', 'ticket-abc-123');
+    expect(url).toBe('wss://squall.arien-dev.de/ws?ticket=ticket-abc-123');
+    expect(url).not.toContain(token);
+    expect(url).not.toContain('token=');
+    expect(url.startsWith('wss://')).toBe(true);
+  });
+  it('Token laufen nach spaetestens 24 h ab, kein Klartext-HTTP in Produktion', () => {
+    const now = 1_700_000_000_000;
+    expect(resolveTokenExpiry(null, now)).toBe(now + TOKEN_TTL_MS);
+    expect(resolveTokenExpiry({ expires_in: 999999 }, now)).toBe(now + TOKEN_TTL_MS);
+    expect(resolveTokenExpiry({ expires_in: 3600 }, now)).toBe(now + 3600 * 1000);
+    expect(resolveTokenExpiry({ expires_at: now + 999999999 }, now)).toBe(now + TOKEN_TTL_MS);
+    expect(resolveBaseUrl(false, { SQUALL_API_BASE_URL: 'http://squall.arien-dev.de' })).toBe('https://squall.arien-dev.de');
+    expect(resolveBaseUrl(false, { SQUALL_API_BASE_URL: 'http://localhost:8787' })).toBe('http://localhost:8787');
+    expect(resolveBaseUrl(true, { SQUALL_API_BASE_URL: 'http://localhost:8787' })).toBe('https://squall.arien-dev.de');
+    const enc = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const expiredJwt = `${enc({ alg: 'HS256' })}.${enc({ exp: Math.floor(now / 1000) - 10 })}.sig`;
+    const longJwt = `${enc({ alg: 'HS256' })}.${enc({ exp: Math.floor(now / 1000) + 999999 })}.sig`;
+    const shortJwt = `${enc({ alg: 'HS256' })}.${enc({ exp: Math.floor(now / 1000) + 120 })}.sig`;
+    expect(tokenExpiryFromJwt(expiredJwt, now)).toBeLessThanOrEqual(now);
+    expect(tokenExpiryFromJwt(longJwt, now)).toBe(now + TOKEN_TTL_MS);
+    expect(tokenExpiryFromJwt(shortJwt, now)).toBe(now + 120 * 1000);
+    expect(tokenExpiryFromJwt('kein-jwt', now)).toBeNull();
+  });
+});
+
+describe('Passkey-Altlasten', () => {
+  it('entfernt Passkey-/WebAuthn-Felder rekursiv aus gespeicherten Daten', () => {
+    const stripped = stripLegacyPasskeyFields({
+      savedIdentifier: 'alex',
+      passkeyCredentialId: 'cred',
+      nested: { webauthn_keys: ['a'], ok: true, deeper: { passkeyPublicKey: 'x', keep: 1 } }
+    });
+    expect(stripped.changed).toBe(true);
+    expect(stripped.value).toEqual({ savedIdentifier: 'alex', nested: { ok: true, deeper: { keep: 1 } } });
+    expect(stripLegacyPasskeyFields({ a: 1 }).changed).toBe(false);
+  });
+  it('bereinigt safety.json und prefs.json und entfernt Keyring-/Passkey-Reste', () => {
+    const dir = tmp();
+    const store = new PrefsAndSafetyStore(dir);
+    writeFileSync(store.safetyPath, JSON.stringify({ deadman: { mode: 'off', last_activity_epoch_ms: 0 }, passkeyCredentialId: 'cred', keyringWrap: { passkey: 'x' } }));
+    writeFileSync(store.prefsPath, JSON.stringify({ savedIdentifier: 'alex', passkeyEnabled: true }));
+    expect(store.purgeLegacyPasskeyData()).toBe(true);
+    const safetyRaw = readFileSync(store.safetyPath, 'utf8');
+    const prefsRaw = readFileSync(store.prefsPath, 'utf8');
+    expect(safetyRaw).not.toMatch(/passkey|webauthn/i);
+    expect(prefsRaw).not.toMatch(/passkey|webauthn/i);
+    expect(JSON.parse(safetyRaw).deadman.mode).toBe('off');
+    expect(JSON.parse(prefsRaw).savedIdentifier).toBe('alex');
+    expect(store.purgeLegacyPasskeyData()).toBe(false);
+  });
+});
+
+describe('Support-Tickets', () => {
+  it('erkennt verschlüsselte Serverzeilen an ciphertext/iv', () => {
+    expect(isEncryptedSupportTicket({ id: 't1', ciphertext: 'abc', iv: 'AAAAAAAAAAAAAAAA' })).toBe(true);
+    expect(isEncryptedSupportTicket({ encrypted: true })).toBe(true);
+    expect(isEncryptedSupportTicket({ encrypted_payload: '{}' })).toBe(true);
+    expect(isEncryptedSupportTicket({ subject: 'Hallo', message: 'Klartext' })).toBe(false);
+    expect(isEncryptedSupportTicket(null)).toBe(false);
   });
 });
 

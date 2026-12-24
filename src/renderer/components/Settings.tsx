@@ -48,7 +48,7 @@ export function SettingsPanel({
   const [wrapPassword, setWrapPassword] = useState('');
   const [displayName, setDisplayName] = useState(snapshot.profile.display_name || '');
   const [bio, setBio] = useState(snapshot.profile.bio || '');
-  const [avatarUrl, setAvatarUrl] = useState(snapshot.profile.avatar_url || '');
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [panicAccountPassword, setPanicAccountPassword] = useState('');
   const [panicNew, setPanicNew] = useState('');
   const [panicRemovePasscode, setPanicRemovePasscode] = useState('');
@@ -59,8 +59,7 @@ export function SettingsPanel({
   useEffect(() => {
     setDisplayName(snapshot.profile.display_name || '');
     setBio(snapshot.profile.bio || '');
-    setAvatarUrl(snapshot.profile.avatar_url || '');
-  }, [snapshot.profile.display_name, snapshot.profile.bio, snapshot.profile.avatar_url]);
+  }, [snapshot.profile.display_name, snapshot.profile.bio]);
 
   const updateSetting = async (patch: Record<string, unknown>, okMessage?: string) => {
     const res = await window.squall.updateSettings(patch);
@@ -101,13 +100,28 @@ export function SettingsPanel({
       const res = await window.squall.updateProfile({
         display_name: displayName.trim(),
         bio: bio.trim(),
-        avatar_url: avatarUrl.trim(),
         share_profile: !!snapshot.profile.share_profile,
         read_receipts_enabled: !!snapshot.profile.read_receipts_enabled
       });
       if (res.ok) { showToast('Profil gespeichert.'); await refreshAll(); }
       else showToast(res.error || 'Profil konnte nicht gespeichert werden.', true);
     } finally { setBusy(false); }
+  };
+
+  const uploadAvatarFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    if (file.size > 512 * 1024) { showToast('Nur PNG, JPEG, WebP oder GIF, max. 512 KB.', true); return; }
+    const mime = (file.type || '').toLowerCase();
+    if (!/^image\/(png|jpeg|jpg|webp|gif)$/.test(mime)) { showToast('Nur PNG, JPEG, WebP oder GIF, max. 512 KB.', true); return; }
+    setUploadingAvatar(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const res = await window.squall.uploadAvatar({ bytes, mime });
+      if (res.ok) { showToast('Profilbild gespeichert.'); await refreshAll(); }
+      else showToast(res.error || 'Profilbild konnte nicht hochgeladen werden.', true);
+    } catch {
+      showToast('Profilbild konnte nicht hochgeladen werden.', true);
+    } finally { setUploadingAvatar(false); }
   };
 
   const updateProfileField = async (patch: Record<string, unknown>) => {
@@ -303,13 +317,15 @@ export function SettingsPanel({
               <h3>{t('Profil')}</h3>
               <div className="settings-card">
                 <div className="row-gap">
-                  <Avatar name={snapshot.profile.display_name || snapshot.profile.username || snapshot.user.username} url={avatarUrl || snapshot.profile.avatar_url} size={48} />
+                  <Avatar name={snapshot.profile.display_name || snapshot.profile.username || snapshot.user.username} userId={snapshot.user.id} version={snapshot.profile.avatar_updated_at} size={48} />
                   <div><strong>{snapshot.user.username}</strong><div className="muted small">Haupt-ID: {snapshot.user.main_number}</div></div>
                 </div>
                 <label className="field"><span>{t('Anzeigename')}</span><input value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={60} /></label>
                 <label className="field"><span>{t('Bio')}</span><input value={bio} onChange={(e) => setBio(e.target.value)} maxLength={160} /></label>
-                <label className="field"><span>{t('Avatar-URL (http/https)')}</span><input value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} maxLength={1000} placeholder="https://…" /></label>
-                <button className="btn small primary" disabled={busy} onClick={() => void saveProfile()}>{t('Profil speichern')}</button>
+                <label className="field"><span>{t('Profilbild hochladen')}</span><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={uploadingAvatar || busy} onChange={(e) => { void uploadAvatarFile(e.target.files?.[0]); e.currentTarget.value = ''; }} /></label>
+                <p className="muted small">{t('Nur PNG, JPEG, WebP oder GIF, max. 512 KB.')} {t('Profilbild wird ausschließlich über den Server geladen.')}</p>
+                {uploadingAvatar && <div className="status-line">{t('Profilbild wird hochgeladen…')}</div>}
+                <button className="btn small primary" disabled={busy || uploadingAvatar} onClick={() => void saveProfile()}>{t('Profil speichern')}</button>
               </div>
               <div className="settings-card">
                 <Toggle checked={!!snapshot.profile.share_profile} onChange={(v) => void updateProfileField({ share_profile: v })} label={t('Profilname & Bild teilen')} />
@@ -368,9 +384,8 @@ export function SettingsPanel({
               <h3>{t('Benachrichtigungen')}</h3>
               <div className="settings-card">
                 <Toggle checked={s.notificationsEnabled} onChange={(v) => void updateSetting({ notificationsEnabled: v })} label={t('Benachrichtigungen für neue Nachrichten')} />
-                <Toggle checked={s.messagePreview} onChange={(v) => void updateSetting({ messagePreview: v })} label={t('Nachrichtenvorschau anzeigen (Standard aus)')} />
                 <Toggle checked={s.muteMessages} onChange={(v) => void updateSetting({ muteMessages: v })} label={t('Nachrichten stumm (Tray-Schalter)')} />
-                <p className="muted small">{t('Eingehende Anrufe bleiben von diesen Schaltern unabhängig: Sie öffnen weiterhin das Anruffenster und läuten maximal 45 Sekunden. Vorschau nur bei entsperrtem Vault, max. 140 Zeichen. Bei gesperrtem Vault: keine Benachrichtigungen.')}</p>
+                <p className="muted small">{t('Eingehende Anrufe bleiben von diesen Schaltern unabhängig: Sie öffnen weiterhin das Anruffenster und läuten maximal 45 Sekunden. Benachrichtigungen zeigen keine Absendernamen, Nummern oder Nachrichteninhalte. Inhalte werden erst nach dem Öffnen entschlüsselt. Bei gesperrtem Vault: keine Benachrichtigungen.')}</p>
                 <div className="row-gap">
                   <button className="btn small secondary" onClick={() => void testNotification()}>{t('Test-Benachrichtigung')}</button>
                   <span className="muted small">Status: {boot.notificationsSupported ? 'aktiv (Systemdienst)' : 'vom System nicht unterstützt'}</span>
@@ -398,9 +413,8 @@ export function SettingsPanel({
             <>
               <h3>{t('Sicherheit')}</h3>
               <div className="settings-card">
-                <Toggle checked={s.padding} onChange={(v) => void updateSetting({ padding: v }, 'Nachrichtengröße wird ausgeglichen.')} label={t('Nachrichtengröße ausgleichen (Padding)')} />
                 <Toggle checked={s.watermark} onChange={(v) => void updateSetting({ watermark: v }, 'Wasserzeichen aktualisiert.')} label={t('Wasserzeichen im Chat und in der Bildansicht')} />
-                <p className="muted small">{t('Wasserzeichen wird nicht in gesendete Medien eingebrannt. Padding ist optional (Standard aus) und wird beim Entschlüsseln immer erkannt.')}</p>
+                <p className="muted small">{t('Wasserzeichen wird nicht in gesendete Medien eingebrannt. Nachrichten werden immer auf 512-Byte-Buckets gepolstert; Dateien und Sprachnachrichten auf 4-KiB-Buckets (SQF1). Padding ist fest aktiv.')}</p>
               </div>
               <div className="settings-card">
                 <strong>{t('Dead-Man\'s-Switch')}</strong>
@@ -535,6 +549,10 @@ function ticketStatusLabel(status?: string): string {
   return 'Offen';
 }
 
+function ticketKey(ticket: SupportTicket): string {
+  return String(ticket.id || ticket.ticket_ref || ticket.created_at || 'ticket');
+}
+
 export function SupportPanel({ snapshot, showToast, refreshSnapshot, onBack }: {
   snapshot: AppSnapshot;
   showToast: (m: string, e?: boolean) => void;
@@ -583,14 +601,14 @@ export function SupportPanel({ snapshot, showToast, refreshSnapshot, onBack }: {
         <div className="avatar support-avatar"><Icon name="info" size={20} /></div>
         <div className="chat-title">
           <strong>{t('Offizieller Support')}</strong>
-          <span className="muted small">{t('Kein E2EE-Chat – erstelle ein Ticket und sieh dir deine Tickets an.')}</span>
+          <span className="muted small">{t('Ticket-Inhalte werden an den Support-Public-Key (Profil 11111111) Ende-zu-Ende verschlüsselt, sofern verfügbar.')}</span>
         </div>
       </header>
       <div className="chat-messages support-content">
         <div className="support-grid">
           <form className="settings-card" onSubmit={submit}>
             <h3>{t('Ticket erstellen')}</h3>
-            <p className="muted small">{t('Das Systemkonto 11111111 ist kein Chatpartner. Antworten eines Admins erscheinen als normale Ende-zu-Ende-verschlüsselte Direktnachricht von seinem Konto.')}</p>
+            <p className="muted small">{t('Das Systemkonto 11111111 ist kein Chatpartner. Antworten eines Admins erscheinen als normale Ende-zu-Ende-verschlüsselte Direktnachricht von seinem Konto.')} {t('Ticket-Inhalte werden an den Support-Public-Key (Profil 11111111) Ende-zu-Ende verschlüsselt, sofern verfügbar.')}</p>
             <label className="field"><span>{t('Betreff (max. 120)')}</span><input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={120} disabled={busy} /></label>
             <label className="field"><span>{t('Kategorie')}</span>
               <select value={category} onChange={(e) => setCategory(e.target.value)} disabled={busy}>
@@ -609,14 +627,21 @@ export function SupportPanel({ snapshot, showToast, refreshSnapshot, onBack }: {
             </div>
             {tickets.length === 0 && <div className="muted small">{t('Noch keine Tickets.')}</div>}
             <div className="ticket-list">
-              {tickets.map((t) => (
-                <div key={t.id || `${t.subject}-${t.created_at}`} className="ticket-row">
+              {tickets.map((ticket) => (
+                <div key={ticketKey(ticket)} className="ticket-row">
                   <div className="row-between">
-                    <strong>{t.subject || 'Ticket'}</strong>
-                    <span className={`badge ${(t.status || t.ticket_status) === 'resolved' ? 'badge-ok' : (t.status || t.ticket_status) === 'in_progress' ? 'badge-warn' : ''}`}>{ticketStatusLabel(t.status || t.ticket_status)}</span>
+                    <strong>{ticket.subject || 'Ticket'}</strong>
+                    <span className="row-gap">
+                      {ticket.encrypted && <span className="badge">{t('Verschlüsselt (E2EE)')}</span>}
+                      <span className={`badge ${(ticket.status || ticket.ticket_status) === 'resolved' ? 'badge-ok' : (ticket.status || ticket.ticket_status) === 'in_progress' ? 'badge-warn' : ''}`}>{ticketStatusLabel(ticket.status || ticket.ticket_status)}</span>
+                    </span>
                   </div>
-                  {t.message && <div className="muted small">{t.message}</div>}
-                  <div className="muted small">{t.category ? `${t.category} • ` : ''}{t.created_at ? formatDateTime(Date.parse(t.created_at)) : ''}</div>
+                  {ticket.encrypted && !ticket.message ? (
+                    <div className="muted small">{t('Verschlüsseltes Ticket – Inhalt nur mit Support-Schlüssel lesbar.')}</div>
+                  ) : (
+                    ticket.message && <div className="muted small">{ticket.message}</div>
+                  )}
+                  <div className="muted small">{ticket.ticket_ref || ticket.id ? `Referenz: ${ticket.ticket_ref || ticket.id} • ` : ''}{ticket.category ? `${ticket.category} • ` : ''}{ticket.created_at ? formatDateTime(Date.parse(ticket.created_at)) : ''}</div>
                 </div>
               ))}
             </div>
@@ -631,12 +656,11 @@ export function SupportPanel({ snapshot, showToast, refreshSnapshot, onBack }: {
 // Admin dashboard
 // ---------------------------------------------------------------------------
 
-export function AdminPanel({ snapshot, showToast, reloadTick, onClose, onOpenChat }: {
+export function AdminPanel({ snapshot, showToast, reloadTick, onClose }: {
   snapshot: AppSnapshot;
   showToast: (m: string, e?: boolean) => void;
   reloadTick: number;
   onClose: () => void;
-  onOpenChat: (number: string) => void;
 }) {
   const [tab, setTab] = useState<'stats' | 'invites' | 'settings' | 'users' | 'tickets'>('stats');
   const [stats, setStats] = useState<Record<string, number> | null>(null);
@@ -751,25 +775,19 @@ export function AdminPanel({ snapshot, showToast, reloadTick, onClose, onOpenCha
     else showToast(res.error || 'Aktion fehlgeschlagen.', true);
   };
 
-  const updateTicket = async (ticket: SupportTicket, status: 'open' | 'in_progress' | 'resolved', withReply: boolean, openChat: boolean) => {
-    const reply = withReply ? (replyDrafts[ticket.id] || '').trim() : undefined;
+  const updateTicket = async (ticket: SupportTicket, status: 'open' | 'in_progress' | 'resolved', withReply: boolean) => {
+    const key = ticketKey(ticket);
+    const reply = withReply ? (replyDrafts[key] || '').trim() : undefined;
     if (withReply) {
       if (!reply) { showToast('Bitte eine Antwort eingeben.', true); return; }
-      if (!/^[0-9]{8}$/.test(ticket.user_number || '')) { showToast('Keine gültige Nutzernummer für den Chat vorhanden.', true); return; }
-      if (window.confirm('Hinweis: reply_message erzeugt nur einen Push (für Linux-Nutzer wirkungslos). Die eigentliche Antwort schreibst du danach als normale E2EE-Direktnachricht aus deinem Admin-Konto. Fortfahren?')) {
-        const res = await window.squall.adminUpdateTicket({ ticketId: ticket.id, status, replyMessage: reply });
-        if (!res.ok) { showToast(res.error || 'Ticket konnte nicht aktualisiert werden.', true); return; }
-      } else return;
-    } else {
-      const res = await window.squall.adminUpdateTicket({ ticketId: ticket.id, status });
-      if (!res.ok) { showToast(res.error || 'Ticket konnte nicht aktualisiert werden.', true); return; }
+      if (!window.confirm('Hinweis: reply_message erzeugt nur einen Push (für Linux-Nutzer wirkungslos). Die eigentliche Antwort schreibst du danach als normale E2EE-Direktnachricht aus deinem Admin-Konto. Fortfahren?')) return;
     }
-    if (openChat && ticket.user_number) {
-      onOpenChat(ticket.user_number);
-    } else {
-      showToast('Ticket aktualisiert.');
-      await loadTab();
-    }
+    if (!ticket.id && !ticket.ticket_ref) { showToast('Ticket-Referenz fehlt.', true); return; }
+    const target = ticket.id ? { ticketId: ticket.id } : { ticketRef: ticket.ticket_ref };
+    const res = await window.squall.adminUpdateTicket({ ...target, status, ...(reply ? { replyMessage: reply } : {}) });
+    if (!res.ok) { showToast(res.error || 'Ticket konnte nicht aktualisiert werden.', true); return; }
+    showToast('Ticket aktualisiert.');
+    await loadTab();
   };
 
   const filteredUsers = users.filter((u) => {
@@ -906,28 +924,34 @@ export function AdminPanel({ snapshot, showToast, reloadTick, onClose, onOpenCha
           {tab === 'tickets' && (
             <div className="card-scroll">
               {tickets.length === 0 && <div className="muted small">Keine Support-Tickets.</div>}
-              {tickets.map((t) => {
-                const status = (t.status || t.ticket_status || 'open') as 'open' | 'in_progress' | 'resolved';
+              {tickets.map((ticket) => {
+                const status = (ticket.status || ticket.ticket_status || 'open') as 'open' | 'in_progress' | 'resolved';
+                const key = ticketKey(ticket);
                 return (
-                  <div key={t.id} className="ticket-row">
+                  <div key={key} className="ticket-row">
                     <div className="row-between">
-                      <strong>{t.subject || 'Ticket'}</strong>
-                      <span className={`badge ${status === 'resolved' ? 'badge-ok' : status === 'in_progress' ? 'badge-warn' : ''}`}>{ticketStatusLabel(status)}</span>
+                      <strong>{ticket.encrypted ? 'Ticket' : ticket.subject || 'Ticket'}</strong>
+                      <span className="row-gap">
+                        {ticket.encrypted && <span className="badge">{t('Verschlüsselt (E2EE)')}</span>}
+                        <span className={`badge ${status === 'resolved' ? 'badge-ok' : status === 'in_progress' ? 'badge-warn' : ''}`}>{ticketStatusLabel(status)}</span>
+                      </span>
                     </div>
-                    <div className="muted small">Nutzer: {t.user_number || '–'} • {t.category || ''} • {t.created_at ? formatDateTime(Date.parse(t.created_at)) : ''}</div>
-                    {t.message && <div className="ticket-message">{t.message}</div>}
+                    <div className="muted small">Ticket-Referenz: {ticket.ticket_ref || ticket.id || '–'} • {ticket.category || ''} • {ticket.created_at ? formatDateTime(Date.parse(ticket.created_at)) : ''}</div>
+                    {ticket.encrypted ? (
+                      <div className="muted small">{t('Verschlüsseltes Ticket – Inhalt nur mit Support-Schlüssel lesbar.')}</div>
+                    ) : (
+                      ticket.message && <div className="ticket-message">{ticket.message}</div>
+                    )}
                     <div className="row-gap wrap">
-                      <select value={status} onChange={(e) => void updateTicket(t, e.target.value as 'open' | 'in_progress' | 'resolved', false, false)}>
+                      <select value={status} onChange={(e) => void updateTicket(ticket, e.target.value as 'open' | 'in_progress' | 'resolved', false)}>
                         <option value="open">Offen</option>
                         <option value="in_progress">In Bearbeitung</option>
                         <option value="resolved">Gelöst</option>
                       </select>
-                      <input value={replyDrafts[t.id] || ''} onChange={(e) => setReplyDrafts((d) => ({ ...d, [t.id]: e.target.value }))} placeholder="reply_message (nur Push, keine Nachricht)" />
-                      <button className="btn small secondary" onClick={() => void updateTicket(t, status, true, false)}>Antwort-Push senden</button>
-                      <button className="btn small primary" onClick={() => void updateTicket(t, status, false, true)}>Chat öffnen</button>
-                      <button className="btn small secondary" onClick={() => { void updateTicket(t, 'in_progress', true, true); }}>Antworten (E2EE-Chat)</button>
+                      <input value={replyDrafts[key] || ''} onChange={(e) => setReplyDrafts((d) => ({ ...d, [key]: e.target.value }))} placeholder="reply_message (nur Push, keine Nachricht)" />
+                      <button className="btn small secondary" onClick={() => void updateTicket(ticket, status, true)}>Antwort-Push senden</button>
                     </div>
-                    <p className="muted small">Antworten erfolgen als normale E2EE-Direktnachricht aus deinem Admin-Konto an die Nutzernummer – niemals an das Systemkonto 11111111.</p>
+                    <p className="muted small">Antworten erfolgen als normale E2EE-Direktnachricht aus deinem Admin-Konto. Ticket-Referenzen ersetzen die Nutzernummer; verschlüsselte Ticket-Inhalte sind hier nicht sichtbar.</p>
                   </div>
                 );
               })}

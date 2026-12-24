@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AuthView, LockScreen } from '../../src/renderer/components/Auth';
-import { SupportPanel } from '../../src/renderer/components/Settings';
+import { AdminPanel, SupportPanel } from '../../src/renderer/components/Settings';
 import { CallApp } from '../../src/renderer/call/CallApp';
 import type { AppSnapshot, BootstrapState } from '../../src/shared/types';
 
@@ -37,10 +37,10 @@ function makeBoot(overrides: Partial<BootstrapState> = {}): BootstrapState {
 function makeSnapshot(): AppSnapshot {
   return {
     user: { id: 'u1', username: 'alex', main_number: '12345678' },
-    profile: { id: 'u1', username: 'alex', main_number: '12345678', public_key: 'pk' },
+    profile: { id: 'u1', username: 'alex', main_number: '12345678', public_key: 'pk', is_admin: true },
     settings: {
       theme: 'system', language: 'de', fontSize: 14.5, bubbleSize: 65, chatTheme: 'default', bubbleColor: '',
-      padding: false, watermark: false, notificationsEnabled: true, messagePreview: false, muteMessages: false,
+      watermark: false, notificationsEnabled: true, muteMessages: false,
       closeToTray: true, autoStart: false, autoUnlock: false, callFullscreen: false, autoLockMinutes: 0, deadman: 'off'
     },
     contacts: [], groups: [], chats: [], burners: [], connection: 'connected',
@@ -62,6 +62,11 @@ function baseBridge(overrides: Record<string, unknown> = {}) {
     unlockKeyring: vi.fn().mockResolvedValue({ ok: false, error: 'Fehlgeschlagen' }),
     getSupportTickets: vi.fn().mockResolvedValue({ ok: true, tickets: [{ id: 't1', subject: 'Bestehendes Ticket', status: 'open', category: 'Allgemein', created_at: new Date().toISOString() }] }),
     createSupportTicket: vi.fn().mockResolvedValue({ ok: true, ticket: { id: 't2', subject: 'Hilfe', status: 'open' } }),
+    fetchAvatar: vi.fn().mockResolvedValue({ ok: false }),
+    uploadAvatar: vi.fn().mockResolvedValue({ ok: true }),
+    adminStats: vi.fn().mockResolvedValue({ ok: true, data: {} }),
+    adminSupportTickets: vi.fn().mockResolvedValue({ ok: true, data: [] }),
+    adminUpdateTicket: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides
   };
   (window as unknown as { squall: unknown }).squall = bridge;
@@ -80,9 +85,9 @@ describe('Auth- und Lock-Screen', () => {
     await waitFor(() => expect(onNeedsPasscode).toHaveBeenCalledWith('login'));
     expect(bridge.login).toHaveBeenCalledTimes(1);
     expect(bridge.login).toHaveBeenCalledWith('alex', 'geheim');
-    // kein Passkey-Button vorhanden
-    expect(screen.queryByText(/Passkey/i)).not.toBeNull();
-    expect(screen.queryByText(/Passkeys sind nur in der Web-App/i)).not.toBeNull();
+    // kein Passkey-UI und kein Passkey-Hinweis mehr vorhanden
+    expect(screen.queryByText(/Passkey/i)).toBeNull();
+    expect(screen.queryByText(/WebAuthn/i)).toBeNull();
   });
 
   it('falscher Passcode zeigt Fehlermeldung, richtiger passcode entsperrt', async () => {
@@ -135,6 +140,22 @@ describe('Support-Tickets', () => {
     expect(bridge.createSupportTicket).toHaveBeenCalledWith({ subject: 'Hilfe nötig', category: 'Allgemein', message: 'Ich brauche Unterstützung' });
     expect(await screen.findByText('Ticket gesendet')).toBeTruthy();
   });
+
+  it('Admin-Ansicht zeigt verschlüsselte Tickets mit ticket_ref statt user_number', async () => {
+    const bridge = baseBridge({
+      adminSupportTickets: vi.fn().mockResolvedValue({
+        ok: true,
+        data: [{ ticket_ref: 'REF-4242', encrypted: true, status: 'open', category: 'Sicherheit', created_at: new Date().toISOString() }]
+      })
+    });
+    render(<AdminPanel snapshot={makeSnapshot()} showToast={vi.fn()} reloadTick={0} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Support-Tickets' }));
+    expect(await screen.findByText('REF-4242', { exact: false })).toBeTruthy();
+    expect(screen.getByText('Verschlüsselt (E2EE)')).toBeTruthy();
+    expect(screen.getByText(/Verschlüsseltes Ticket/)).toBeTruthy();
+    expect(screen.queryByText(/Nutzer:/)).toBeNull();
+    expect(bridge.adminSupportTickets).toHaveBeenCalled();
+  });
 });
 
 describe('Anruffenster', () => {
@@ -142,13 +163,23 @@ describe('Anruffenster', () => {
     const sendEnd = vi.fn().mockResolvedValue({ ok: true });
     const finish = vi.fn().mockResolvedValue({ ok: true });
     (window as unknown as { squallCall: unknown }).squallCall = {
+      getIceConfig: vi.fn().mockResolvedValue({
+        iceServers: [{ urls: 'turn:turn.example.org:3478', username: 'nutzer', credential: 'geheim' }],
+        iceTransportPolicy: 'relay',
+        relayRecommended: true
+      }),
       getInit: vi.fn().mockResolvedValue({
         call: {
           callId: 'c1', callType: 'audio', peerNumber: '22222222', peerName: 'Alex', isGroup: false,
           members: ['12345678', '22222222'], isInitiator: false, phase: 'incoming', selfNumber: '12345678'
         },
         queuedOffers: [{ peer: '22222222', sdp: { type: 'offer', sdp: 'v=0' } }],
-        names: { '22222222': 'Alex' }
+        names: { '22222222': 'Alex' },
+        ice: {
+          iceServers: [{ urls: 'turn:turn.example.org:3478', username: 'nutzer', credential: 'geheim' }],
+          iceTransportPolicy: 'relay',
+          relayRecommended: true
+        }
       }),
       sendOffer: vi.fn().mockResolvedValue({ ok: true }),
       sendAnswer: vi.fn().mockResolvedValue({ ok: true }),

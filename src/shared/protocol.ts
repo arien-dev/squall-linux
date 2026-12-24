@@ -12,6 +12,7 @@ import type {
   ProfileInfo,
   PublicSettings,
   SupportTicket,
+  IceConfig,
   UpdateState
 } from './types';
 
@@ -28,6 +29,7 @@ export type {
   ProfileInfo,
   PublicSettings,
   SupportTicket,
+  IceConfig,
   UpdateInfo,
   UpdateState
 } from './types';
@@ -68,6 +70,10 @@ export const IPC_SCHEMAS = {
   'vault:setDeadman': z.object({ mode: z.enum(['off', '24h', '48h', '7d']) }),
   'settings:update': z.object({ patch: z.record(z.string(), z.unknown()) }),
   'profile:update': z.object({ patch: z.record(z.string(), z.unknown()) }),
+  'profile:uploadAvatar': z.object({
+    bytes: bytesSchema,
+    mime: z.string().regex(/^image\/(png|jpeg|jpg|webp|gif)$/i)
+  }),
   'keys:backup': z.undefined().optional(),
   'contacts:resolve': z.object({ query: z.string().min(1).max(120) }),
   'contacts:add': z.object({ query: z.string().min(1).max(120), nickname: z.string().max(80).optional() }),
@@ -131,7 +137,7 @@ export const IPC_SCHEMAS = {
   'chat:typing': z.object({ peer: numberString }),
   'chat:saveMedia': z.object({ bytes: bytesSchema, defaultName: z.string().min(1).max(255) }),
   'chat:linkPreview': z.object({ url: z.string().max(2048) }),
-  'media:fetchImage': z.object({ url: z.string().min(1).max(2048) }),
+  'media:fetchAvatar': z.object({ userId: idString, version: z.string().max(100).optional() }),
   'chat:copyText': z.object({ text: z.string().max(100000) }),
   'chat:readClipboardImage': z.undefined().optional(),
   'stego:embedPixels': z.object({ peer: numberString, rgba: bytesSchema, text: z.string().min(1).max(10000) }),
@@ -170,7 +176,7 @@ export const IPC_SCHEMAS = {
   'admin:supportTickets': z.undefined().optional(),
   'admin:updateTicket': z.object({
     ticketId: idString.optional(),
-    userNumber: numberString.optional(),
+    ticketRef: z.string().min(1).max(120).optional(),
     status: z.enum(['open', 'in_progress', 'resolved']).optional(),
     replyMessage: z.string().max(5000).optional()
   }),
@@ -217,6 +223,7 @@ export const CALL_IPC_SCHEMAS = {
     toAllMembers: z.boolean().optional()
   }),
   'call:finish': z.object({ reason: z.string().max(60).optional() }),
+  'call:getIceConfig': z.undefined().optional(),
   'call:close': z.undefined().optional(),
   'call:expand': z.undefined().optional()
 } as const;
@@ -307,6 +314,7 @@ export interface CallInit {
   names: Record<string, string>;
   muted?: boolean;
   compactIncoming?: boolean;
+  ice?: IceConfig;
 }
 
 export interface CallEventMessage {
@@ -343,6 +351,8 @@ export interface SquallBridge {
   getSnapshot(): Promise<AppSnapshot | null>;
   updateSettings(patch: Partial<AppSettings>): Promise<{ ok: boolean; snapshot?: AppSnapshot; error?: string }>;
   updateProfile(patch: Record<string, unknown>): Promise<{ ok: boolean; snapshot?: AppSnapshot; error?: string }>;
+  uploadAvatar(input: { bytes: Uint8Array; mime: string }): Promise<{ ok: boolean; snapshot?: AppSnapshot; error?: string }>;
+  fetchAvatar(userId: string, version?: string | number | null): Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   backupKeys(): Promise<{ ok: boolean; path?: string; error?: string }>;
   onboardingComplete(): Promise<{ ok: boolean }>;
   resolveProfile(query: string): Promise<{ ok: boolean; profile?: Record<string, unknown>; error?: string }>;
@@ -381,7 +391,6 @@ export interface SquallBridge {
   sendTyping(peer: string): Promise<{ ok: boolean }>;
   saveMedia(bytes: Uint8Array, defaultName: string): Promise<{ ok: boolean; path?: string; error?: string }>;
   getLinkPreview(url: string): Promise<LinkPreviewResult | null>;
-  fetchImage(url: string): Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   copyText(text: string): Promise<{ ok: boolean }>;
   readClipboardImage(): Promise<AttachmentInfo | null>;
   stegoEmbedPixels(peer: string, rgba: Uint8Array, text: string): Promise<{ ok: boolean; rgba?: Uint8Array; error?: string }>;
@@ -410,7 +419,7 @@ export interface SquallBridge {
   adminCreateInvite(maxUses: number, code?: string): Promise<{ ok: boolean; error?: string }>;
   adminDeleteInvite(code: string): Promise<{ ok: boolean; error?: string }>;
   adminSupportTickets(): Promise<{ ok: boolean; data?: SupportTicket[]; error?: string }>;
-  adminUpdateTicket(input: { ticketId?: string; userNumber?: string; status?: 'open' | 'in_progress' | 'resolved'; replyMessage?: string }): Promise<{ ok: boolean; error?: string }>;
+  adminUpdateTicket(input: { ticketId?: string; ticketRef?: string; status?: 'open' | 'in_progress' | 'resolved'; replyMessage?: string }): Promise<{ ok: boolean; error?: string }>;
   openExternal(url: string): Promise<{ ok: boolean; error?: string }>;
   setAutoStart(enabled: boolean): Promise<{ ok: boolean; error?: string }>;
   setAutoUnlock(enabled: boolean): Promise<{ ok: boolean; error?: string }>;
@@ -431,6 +440,7 @@ export interface SquallCallBridge {
   sendIce(peer: string, candidate: unknown): Promise<{ ok: boolean }>;
   sendEnd(peer: string | null, reason: string, toAllMembers?: boolean): Promise<{ ok: boolean }>;
   finish(reason?: string): Promise<{ ok: boolean }>;
+  getIceConfig(): Promise<IceConfig>;
   close(): Promise<{ ok: boolean }>;
   expand(): Promise<{ ok: boolean }>;
   onEvent(listener: (event: CallEventMessage) => void): () => void;

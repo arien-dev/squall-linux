@@ -39,8 +39,9 @@ export interface ProfileInfo {
   username: string;
   main_number: string;
   display_name?: string | null;
-  avatar_url?: string | null;
   bio?: string | null;
+  avatar_updated_at?: string | null;
+  key_epoch?: number | null;
   share_profile?: boolean;
   read_receipts_enabled?: boolean;
   public_key?: string | null;
@@ -56,7 +57,8 @@ export interface ContactRecord {
   displayName?: string | null;
   nickname?: string | null;
   bio?: string | null;
-  avatarUrl?: string | null;
+  userId?: string;
+  avatarUpdatedAt?: string | null;
   pubKeyB64: string;
   shareProfile?: boolean;
   isSupport?: boolean;
@@ -93,10 +95,8 @@ export interface ChatDisplaySettings {
 }
 
 export interface AppSettings extends ChatDisplaySettings {
-  padding: boolean;
   watermark: boolean;
   notificationsEnabled: boolean;
-  messagePreview: boolean;
   muteMessages: boolean;
   closeToTray: boolean;
   autoStart: boolean;
@@ -109,6 +109,7 @@ export interface AppSettings extends ChatDisplaySettings {
 export interface VaultData {
   schema: number;
   accessToken: string;
+  tokenExpiresAt?: number;
   user: UserInfo;
   profile: ProfileInfo;
   privateJwk: JsonWebKey;
@@ -120,6 +121,7 @@ export interface VaultData {
   settings: AppSettings;
   unread: Record<string, number>;
   onboardedV1: boolean;
+  localSupportTickets?: Record<string, { subject: string; category: string; message: string }>;
 }
 
 export interface ServerMessage {
@@ -218,7 +220,8 @@ export interface ChatSummary {
   type: 'direct' | 'group' | 'support';
   name: string;
   number?: string;
-  avatarUrl?: string | null;
+  userId?: string;
+  avatarUpdatedAt?: string | null;
   verified?: 'verified' | 'changed' | 'unverified' | 'unavailable';
   lastMessage?: { text: string; timestamp: number; kind: MessageKind };
   lastMessageAt?: number;
@@ -256,14 +259,17 @@ export interface AppSnapshot {
 }
 
 export interface SupportTicket {
-  id: string;
-  user_id?: string;
-  user_number?: string;
+  id?: string;
+  ticket_ref?: string;
   subject?: string;
   category?: string;
   message?: string;
   status?: string;
   ticket_status?: string;
+  encrypted?: boolean;
+  encrypted_payload?: string | null;
+  ciphertext?: string | null;
+  iv?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -319,6 +325,18 @@ export interface CallSignalPayload {
   sender: string;
   recipient: string;
   data: CallSignalData;
+}
+
+export interface IceServerEntry {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface IceConfig {
+  iceServers: IceServerEntry[];
+  iceTransportPolicy: 'all' | 'relay';
+  relayRecommended: boolean;
 }
 
 export interface CallInfo {

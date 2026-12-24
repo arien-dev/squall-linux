@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CallEventMessage, CallInit } from '../../shared/protocol';
+import type { IceConfig } from '../../shared/types';
 import { glareDecision, meshOfferTargets } from '../../shared/calls/stateMachine';
 import { Icon } from '../components/ui';
 
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' }
-];
+const DEFAULT_ICE_CONFIG: IceConfig = { iceServers: [], iceTransportPolicy: 'all', relayRecommended: false };
+const ICE_REFRESH_MS = 5 * 60 * 1000;
 
 interface VoiceMaskGraph {
   ctx: AudioContext;
@@ -138,6 +137,7 @@ export function CallApp() {
   const pendingCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const queuedOffersRef = useRef<Map<string, unknown>>(new Map());
   const makingOfferRef = useRef<Set<string>>(new Set());
+  const iceConfigRef = useRef<IceConfig>(DEFAULT_ICE_CONFIG);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const ringTimerRef = useRef<number | null>(null);
   const startedAtRef = useRef<number | null>(null);
@@ -227,10 +227,32 @@ export function CallApp() {
     });
   }, []);
 
+  const refreshIce = useCallback(async (): Promise<IceConfig> => {
+    try {
+      const bridge = (window as unknown as { squallCall?: { getIceConfig?: () => Promise<IceConfig> } }).squallCall;
+      if (typeof bridge?.getIceConfig !== 'function') return iceConfigRef.current;
+      const cfg = await bridge.getIceConfig();
+      if (cfg && Array.isArray(cfg.iceServers)) {
+        iceConfigRef.current = {
+          iceServers: cfg.iceServers,
+          iceTransportPolicy: cfg.relayRecommended ? 'relay' : cfg.iceTransportPolicy === 'relay' ? 'relay' : 'all',
+          relayRecommended: !!cfg.relayRecommended
+        };
+      }
+    } catch {
+      // letzte bekannte ICE-Konfiguration weiterverwenden
+    }
+    return iceConfigRef.current;
+  }, []);
+
   const createPeer = useCallback((peer: string): RTCPeerConnection => {
     const existing = pcsRef.current.get(peer);
     if (existing) return existing;
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const ice = iceConfigRef.current;
+    const pc = new RTCPeerConnection({
+      iceServers: ice.iceServers as RTCIceServer[],
+      iceTransportPolicy: ice.relayRecommended ? 'relay' : ice.iceTransportPolicy
+    });
     pcsRef.current.set(peer, pc);
     for (const track of getOutgoingTracks()) {
       try { pc.addTrack(track, localStreamRef.current || new MediaStream([track])); } catch { /* ignore */ }
@@ -354,6 +376,7 @@ export function CallApp() {
     if (current.compactIncoming) {
       try { await window.squallCall.expand(); } catch { /* ignore */ }
     }
+    await refreshIce();
     const ok = await startLocalMedia();
     if (!ok) {
       await finishCall('answer_failed');
@@ -374,7 +397,7 @@ export function CallApp() {
         setPeerNames((prev) => ({ ...prev, [peer]: current.names[peer] || peer }));
       }
     }
-  }, [answerPeer, finishCall, offerToPeer, selfNumber, startLocalMedia, stopRingtone]);
+  }, [answerPeer, finishCall, offerToPeer, refreshIce, selfNumber, startLocalMedia, stopRingtone]);
 
   const declineCall = useCallback(async () => {
     if (phaseRef.current === 'incoming') await finishCall('declined');
@@ -383,6 +406,7 @@ export function CallApp() {
 
   const startOutgoing = useCallback(async (current: CallInit) => {
     setPhase('outgoing');
+    await refreshIce();
     const ok = await startLocalMedia();
     if (!ok) {
       await finishCall('connection_failed');
@@ -395,7 +419,7 @@ export function CallApp() {
       setPeerNames((prev) => ({ ...prev, [peer]: current.names[peer] || peer }));
       await offerToPeer(peer);
     }
-  }, [finishCall, offerToPeer, selfNumber, startLocalMedia]);
+  }, [finishCall, offerToPeer, refreshIce, selfNumber, startLocalMedia]);
 
   // init
   useEffect(() => {
@@ -407,6 +431,14 @@ export function CallApp() {
         setInit(loaded);
         initRef.current = loaded;
         setPeerNames(loaded.names || {});
+        if (loaded.ice && Array.isArray(loaded.ice.iceServers)) {
+          iceConfigRef.current = {
+            iceServers: loaded.ice.iceServers,
+            iceTransportPolicy: loaded.ice.relayRecommended ? 'relay' : loaded.ice.iceTransportPolicy,
+            relayRecommended: !!loaded.ice.relayRecommended
+          };
+        }
+        void refreshIce();
         if (loaded.call.phase === 'incoming') {
           setPhase('incoming');
           for (const q of loaded.queuedOffers || []) queuedOffersRef.current.set(q.peer, q.sdp);
@@ -425,6 +457,12 @@ export function CallApp() {
     })();
     return () => { active = false; };
   }, []);
+
+  // ICE-Zugangsdaten regelmäßig erneuern (alle 5 Minuten)
+  useEffect(() => {
+    const id = window.setInterval(() => { void refreshIce(); }, ICE_REFRESH_MS);
+    return () => window.clearInterval(id);
+  }, [refreshIce]);
 
   // signals from main
   useEffect(() => {

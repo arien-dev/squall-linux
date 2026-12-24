@@ -170,7 +170,7 @@ export function AuthView({ boot, onNeedsPasscode, refreshBoot }: { boot: Bootstr
               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t('Dein Passwort…')} autoComplete="current-password" />
             </label>
             <button type="submit" className="btn primary" disabled={busy}>{busy ? t('Anmeldung läuft…') : t('Anmelden')}</button>
-            <p className="hint-text">{t('Die Anmeldung bleibt auf diesem Gerät verschlüsselt gespeichert. Beim Start entsperrst du sie mit deinem App-Passcode. Passkeys sind nur in der Web-App unter squall.arien-dev.de verfügbar.')}</p>
+            <p className="hint-text">{t('Die Anmeldung bleibt auf diesem Gerät verschlüsselt gespeichert. Beim Start entsperrst du sie mit deinem App-Passcode.')}</p>
             {status && <div className="status-line" role="status">{status}</div>}
           </form>
         ) : (

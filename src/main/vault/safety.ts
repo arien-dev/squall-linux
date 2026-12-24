@@ -32,6 +32,30 @@ export interface SafetyFile {
   deadman: DeadmanState;
   failed: FailedAttemptState;
   keyringWrap?: KeyringWrap | null;
+  sessionTokenEncrypted?: string | null;
+}
+
+const LEGACY_PASSKEY_FIELD = /passkey|webauthn/i;
+
+/** Entfernt alle Alt-Felder mit Passkey-/WebAuthn-Bezug rekursiv aus gespeicherten Daten. */
+export function stripLegacyPasskeyFields<T>(value: T): { value: T; changed: boolean } {
+  let changed = false;
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map((item) => walk(item));
+    if (node && typeof node === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+        if (LEGACY_PASSKEY_FIELD.test(key)) {
+          changed = true;
+          continue;
+        }
+        out[key] = walk(val);
+      }
+      return out;
+    }
+    return node;
+  };
+  return { value: walk(value) as T, changed };
 }
 
 export interface PrefsFile {
@@ -103,14 +127,32 @@ export class PrefsAndSafetyStore {
         count: Number(s.failed?.count) || 0,
         lockedUntilMs: Number(s.failed?.lockedUntilMs) || 0
       },
-      keyringWrap: s.keyringWrap ?? null
+      keyringWrap: s.keyringWrap ?? null,
+      sessionTokenEncrypted: typeof s.sessionTokenEncrypted === 'string' && s.sessionTokenEncrypted ? s.sessionTokenEncrypted : null
     };
   }
 
   writeSafety(patch: Partial<SafetyFile>): SafetyFile {
     const next = { ...this.readSafety(), ...patch };
-    writePrivateFileAtomic(this.safetyPath, JSON.stringify(next, null, 2));
-    return next;
+    const sanitized = stripLegacyPasskeyFields(next).value;
+    writePrivateFileAtomic(this.safetyPath, JSON.stringify(sanitized, null, 2));
+    return sanitized;
+  }
+
+  /** Bereinigt Alt-Dateien (safety.json, prefs.json) von Passkey-/WebAuthn-Feldern. */
+  purgeLegacyPasskeyData(): boolean {
+    let changed = false;
+    for (const filePath of [this.safetyPath, this.prefsPath]) {
+      const raw = readJsonFile<unknown>(filePath, null);
+      if (!raw || typeof raw !== 'object') continue;
+      const before = JSON.stringify(raw);
+      const stripped = stripLegacyPasskeyFields(raw);
+      if (stripped.changed && JSON.stringify(stripped.value) !== before) {
+        writePrivateFileAtomic(filePath, JSON.stringify(stripped.value, null, 2));
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   // ---- Panik-Passwort ----
@@ -204,7 +246,16 @@ export class PrefsAndSafetyStore {
     // Pre-Unlock-Ablage: Panik-Verifier, Dead-Man-Aktivität, Fehlversuche, Keyring-Wrap entfernen; Kennung darf bleiben
     writePrivateFileAtomic(
       this.safetyPath,
-      JSON.stringify({ deadman: { mode: 'off', last_activity_epoch_ms: 0 }, failed: { count: 0, lockedUntilMs: 0 }, keyringWrap: null }, null, 2)
+      JSON.stringify(
+        {
+          deadman: { mode: 'off', last_activity_epoch_ms: 0 },
+          failed: { count: 0, lockedUntilMs: 0 },
+          keyringWrap: null,
+          sessionTokenEncrypted: null
+        },
+        null,
+        2
+      )
     );
     this.writePrefs({ savedIdentifier: prefs.savedIdentifier || '' });
   }
