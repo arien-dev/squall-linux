@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppPhase, BootstrapState, ChatSummary, MainEvent, NavRequest } from '../../shared/protocol';
-import type { AppSnapshot } from '../../shared/types';
+import type { AppSnapshot, UpdateState } from '../../shared/types';
 import { AuthView, LockScreen, Onboarding, PasscodeSetupView } from '../components/Auth';
 import { Workspace } from '../components/Workspace';
+import { UpdatePrompt } from '../components/UpdatePrompt';
 import { setLanguage, t } from '../i18n';
 import './../styles/app.css';
 
@@ -16,6 +17,7 @@ export function App() {
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateState>({ status: 'idle' });
   const [navRequest, setNavRequest] = useState<NavRequest | null>(null);
   const [typing, setTyping] = useState<Record<string, number>>({});
   const [transfer, setTransfer] = useState<{ direction: string; percent: number; name?: string } | null>(null);
@@ -91,6 +93,18 @@ export function App() {
   }, [refreshBoot]);
 
   useEffect(() => {
+    let active = true;
+    const apply = (state: UpdateState | null | undefined) => {
+      if (active && state) setUpdateState(state);
+    };
+    const bridge = window.squall as unknown as { getUpdateState?: () => Promise<UpdateState> };
+    if (typeof bridge.getUpdateState === 'function') {
+      void bridge.getUpdateState().then(apply).catch(() => {});
+    }
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
     const off = window.squall.onEvent((ev: MainEvent) => {
       switch (ev.type) {
         case 'phase': {
@@ -143,6 +157,10 @@ export function App() {
         }
         case 'call:incoming':
           break;
+        case 'update': {
+          setUpdateState(ev.state);
+          break;
+        }
       }
     });
     return off;
@@ -281,6 +299,15 @@ export function App() {
           onSkip={() => void onboardingDone()}
         />
       )}
+      <UpdatePrompt
+        state={updateState}
+        onSkip={(version) => {
+          void window.squall.skipUpdate(version).then((s) => { if (s) setUpdateState(s); }).catch(() => {});
+        }}
+        onDownload={() => {
+          void window.squall.downloadUpdate().then((s) => { if (s) setUpdateState(s); }).catch(() => {});
+        }}
+      />
       {transfer && (
         <div className="transfer-bar">
           <span>{transfer.direction === 'upload' ? t('Hochladen') : t('Herunterladen')}: {transfer.name || ''}</span>

@@ -18,6 +18,7 @@ import { join, normalize, resolve, sep } from 'node:path';
 import { SquallSession } from './session';
 import type { SessionHost } from './session';
 import { registerIpc } from './ipc/register';
+import { UpdateManager } from './updater';
 import type { CallEventMessage, CallInit, MainEvent } from '../shared/protocol';
 import type { NotificationContent } from './notifications/content';
 import { buildCallNotification } from './notifications/content';
@@ -47,6 +48,7 @@ if (!gotLock) {
 }
 
 let ctrl: SquallSession;
+let updater: UpdateManager;
 let mainWindow: BrowserWindow | null = null;
 let callWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -638,7 +640,25 @@ async function start(): Promise<void> {
     updateTray: () => updateTray()
   } satisfies SessionHost);
 
+  updater = new UpdateManager({
+    currentVersion: app.getVersion(),
+    arch: process.arch,
+    updatesDir: join(app.getPath('userData'), 'updates'),
+    emit: (state) => emitMainEvent({ type: 'update', state }),
+    readSkippedVersion: () => ctrl.prefs.readPrefs().skippedUpdateVersion || null,
+    writeSkippedVersion: (version) => { ctrl.prefs.writePrefs({ skippedUpdateVersion: version }); },
+    relaunch: (execPath) => {
+      app.relaunch({ execPath, args: [] });
+    },
+    quitForUpdate: () => {
+      quitting = true;
+      saveWindowBounds();
+      app.quit();
+    }
+  });
+
   registerIpc(ctrl, {
+    updater,
     isTrustedSender: (event) => {
       if (!mainWindow || mainWindow.isDestroyed()) return false;
       if (event.sender !== mainWindow.webContents) return false;
@@ -687,6 +707,7 @@ async function start(): Promise<void> {
     // Kein Tray verfügbar: Schließen beendet die App
   }
   createMainWindow();
+  updater.start();
 
   if (hiddenArg && startHiddenAccepted) {
     // Hauptfenster bleibt versteckt; Tray-Menü holt es hervor

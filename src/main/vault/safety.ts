@@ -39,6 +39,7 @@ export interface PrefsFile {
   windowBounds?: { x?: number; y?: number; width: number; height: number };
   maximized?: boolean;
   desktopIntegrationInstalled?: boolean;
+  skippedUpdateVersion?: string;
 }
 
 export type DeadmanMode = 'off' | '24h' | '48h' | '7d';
@@ -79,7 +80,8 @@ export class PrefsAndSafetyStore {
       savedIdentifier: typeof p.savedIdentifier === 'string' ? p.savedIdentifier : '',
       windowBounds: p.windowBounds,
       maximized: !!p.maximized,
-      desktopIntegrationInstalled: !!p.desktopIntegrationInstalled
+      desktopIntegrationInstalled: !!p.desktopIntegrationInstalled,
+      skippedUpdateVersion: typeof p.skippedUpdateVersion === 'string' ? p.skippedUpdateVersion : ''
     };
   }
 

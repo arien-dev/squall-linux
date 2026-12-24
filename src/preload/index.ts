@@ -93,6 +93,10 @@ const bridge = {
   desktopIntegration: (action: 'install' | 'remove' | 'status') => invoke('system:desktopIntegration', { action }),
   startCall: (input: { callType: 'audio' | 'video'; peer?: string; groupId?: string }) => invoke('call:start', input),
   testNotification: () => invoke('notifications:test'),
+  getUpdateState: () => invoke('updater:getState'),
+  checkUpdates: () => invoke('updater:check'),
+  downloadUpdate: () => invoke('updater:download'),
+  skipUpdate: (version: string) => invoke('updater:skip', { version }),
   getPathForFile: (file: File): string => {
     try {
       return webUtils.getPathForFile(file);

@@ -151,6 +151,24 @@ const EN: Record<string, string> = {
   'Mein QR-Code': 'My QR code',
   'Chromium-Sandbox ist auf diesem System deaktiviert – siehe Einstellungen/README (AppArmor-Profil).': 'Chromium sandbox is disabled on this system – see settings/README (AppArmor profile).',
 
+  // Updates
+  'Neue Version verfügbar': 'New version available',
+  'Installiert': 'Installed',
+  'Hinweis zum Update': 'Update notice',
+  'Wird heruntergeladen…': 'Downloading…',
+  'Download abgeschlossen. SQUALL wird neu gestartet…': 'Download complete. SQUALL is restarting…',
+  'Update konnte nicht heruntergeladen werden.': 'The update could not be downloaded.',
+  'Herunterladen & starten': 'Download & start',
+  'Erneut versuchen': 'Try again',
+  'Wird gestartet…': 'Starting…',
+  'Download fehlgeschlagen.': 'Download failed.',
+  'Prüfsumme konnte nicht geladen werden.': 'The checksum could not be loaded.',
+  'Prüfsumme stimmt nicht überein.': 'The checksum does not match.',
+  'Keine passende AppImage-Datei gefunden.': 'No matching AppImage file found.',
+  'Releases konnten nicht geladen werden.': 'Releases could not be loaded.',
+  'Update konnte nicht gestartet werden.': 'The update could not be started.',
+  'Ungültige Download-URL.': 'Invalid download URL.',
+
   // Chat
   'Kontaktkarte': 'Contact card',
   'Sprachanruf': 'Voice call',

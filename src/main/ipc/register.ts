@@ -1,11 +1,13 @@
 import { ipcMain } from 'electron';
 import { CALL_IPC_SCHEMAS, IPC_SCHEMAS, type CallIpcChannel, type IpcChannel } from '../../shared/protocol';
 import type { SquallSession } from '../session';
+import type { UpdateManager } from '../updater';
 
 export interface IpcDeps {
   isTrustedSender: (event: Electron.IpcMainInvokeEvent) => boolean;
   isTrustedCallSender: (event: Electron.IpcMainInvokeEvent) => boolean;
   testNotification: () => Promise<{ ok: boolean; supported: boolean }>;
+  updater: UpdateManager;
 }
 
 function validate<T>(schema: { safeParse: (v: unknown) => { success: boolean; data?: T; error?: unknown } }, payload: unknown): T {
@@ -126,6 +128,10 @@ export function registerIpc(session: SquallSession, deps: IpcDeps): void {
   handle('system:desktopIntegration', ({ action }) => session.desktopIntegration(action));
   handle('call:start', (input) => session.startCall(input));
   handle('notifications:test', () => deps.testNotification());
+  handle('updater:getState', () => deps.updater.getState());
+  handle('updater:check', () => deps.updater.check());
+  handle('updater:download', () => deps.updater.download());
+  handle('updater:skip', ({ version }) => deps.updater.skip(version));
 
   // ---- Call window ----
   const handleCall = (channel: CallIpcChannel, fn: (input: any) => Promise<unknown> | unknown) => {

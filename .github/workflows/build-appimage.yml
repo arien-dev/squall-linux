@@ -71,18 +71,14 @@ jobs:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
           body: |
-            ## Änderungen in 3.2.0
+            ## Änderungen in 3.3.0
 
-            - Mehr Abstand und bessere Lesbarkeit im gesamten Design
-            - Zweisprachige Oberfläche: Deutsch und Englisch auswählbar
-            - Einführungstour beim ersten Start inkl. Sprach- und Design-Auswahl (Hell/Dunkel/System)
-            - Obere Schnellleiste reduziert auf: Neuer Chat, Neue Gruppe, Burner und QR-Code
-            - App-Einstellungen oben neben dem Schloss, Profil-Einstellungen über den eigenen Namen unten
-            - Schneller Hell-/Dunkel-Modus-Wechsel neben dem Schloss
-            - Externe Profilbilder werden zuverlässig und sicher über den Hauptprozess geladen
-            - Kontakte werden dedupliziert und nicht mehr doppelt angezeigt
-            - Eingabefelder haben sichtbare Ränder und besseren Kontrast (z. B. beim Ticket-Erstellen)
-            - Verbindungspunkt neben dem SQUALL-Logo entfernt
+            - Automatische Update-Prüfung gegen die neuesten GitHub-Releases (beim Start und alle 6 Stunden)
+            - Update-Dialog mit „Überspringen“ oder „Herunterladen & starten“
+            - Ein-Klick-Update: lädt die passende AppImage, prüft die SHA-256-Prüfsumme, setzt `chmod 755`, startet die neue Version und beendet die alte
+            - Update-Hinweis aus dem Release-Text per `{{APPINFO: Nachricht}}` – wird nur angezeigt, wenn im Release vorhanden
+            - Fortschrittsanzeige beim Download und „Erneut versuchen“ bei Fehlern
+            - Übersprungene Version wird gespeichert und erst beim nächsten Release wieder angeboten
 
             ## Installation
 

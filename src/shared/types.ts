@@ -1,3 +1,23 @@
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  tag: string;
+  releaseName: string;
+  releaseUrl: string;
+  downloadUrl: string;
+  fileName: string;
+  checksumUrl?: string;
+  appInfo: string | null;
+}
+
+export type UpdateState =
+  | { status: 'idle' }
+  | { status: 'checking' }
+  | { status: 'available'; info: UpdateInfo }
+  | { status: 'downloading'; info: UpdateInfo; percent: number }
+  | { status: 'ready'; info: UpdateInfo }
+  | { status: 'error'; info?: UpdateInfo; error: string };
+
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type LanguageMode = 'de' | 'en';
 export type ChatTheme = 'default' | 'ocean' | 'violet' | 'rose' | 'sunset' | 'midnight';

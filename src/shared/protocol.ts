@@ -11,7 +11,8 @@ import type {
   MessageView,
   ProfileInfo,
   PublicSettings,
-  SupportTicket
+  SupportTicket,
+  UpdateState
 } from './types';
 
 export type {
@@ -26,7 +27,9 @@ export type {
   MessageView,
   ProfileInfo,
   PublicSettings,
-  SupportTicket
+  SupportTicket,
+  UpdateInfo,
+  UpdateState
 } from './types';
 
 const idString = z.string().min(1).max(200);
@@ -180,7 +183,11 @@ export const IPC_SCHEMAS = {
     peer: numberString.optional(),
     groupId: idString.optional()
   }),
-  'notifications:test': z.undefined().optional()
+  'notifications:test': z.undefined().optional(),
+  'updater:getState': z.undefined().optional(),
+  'updater:check': z.undefined().optional(),
+  'updater:download': z.undefined().optional(),
+  'updater:skip': z.object({ version: z.string().min(1).max(64) })
 } as const;
 
 export type IpcChannel = keyof typeof IPC_SCHEMAS;
@@ -281,7 +288,8 @@ export type MainEvent =
   | { type: 'toast'; message: string; error?: boolean }
   | { type: 'call:incoming' }
   | { type: 'tray:mute'; muted: boolean }
-  | { type: 'connection'; status: 'connected' | 'connecting' | 'disconnected' };
+  | { type: 'connection'; status: 'connected' | 'connecting' | 'disconnected' }
+  | { type: 'update'; state: UpdateState };
 
 export type AppPhase = 'auth' | 'passcode-setup' | 'locked' | 'unlocked';
 
@@ -406,6 +414,10 @@ export interface SquallBridge {
   desktopIntegration(action: 'install' | 'remove' | 'status'): Promise<{ ok: boolean; installed?: boolean; error?: string }>;
   startCall(input: { callType: 'audio' | 'video'; peer?: string; groupId?: string }): Promise<{ ok: boolean; error?: string }>;
   testNotification(): Promise<{ ok: boolean; supported: boolean }>;
+  getUpdateState(): Promise<UpdateState>;
+  checkUpdates(): Promise<UpdateState>;
+  downloadUpdate(): Promise<UpdateState>;
+  skipUpdate(version: string): Promise<UpdateState>;
   onEvent(listener: (event: MainEvent) => void): () => void;
 }
 
