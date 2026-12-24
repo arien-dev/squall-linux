@@ -1,0 +1,916 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import type { AppSnapshot, BootstrapState, SupportTicket } from '../../shared/types';
+import { Avatar, Icon, Modal, Toggle, formatBytes, formatDateTime } from './ui';
+
+const CHAT_THEMES = [
+  { value: 'default', label: 'Standard' },
+  { value: 'ocean', label: 'Ocean' },
+  { value: 'violet', label: 'Violet' },
+  { value: 'rose', label: 'Rose' },
+  { value: 'sunset', label: 'Sunset' },
+  { value: 'midnight', label: 'Midnight' }
+] as const;
+
+// ---------------------------------------------------------------------------
+// Settings panel
+// ---------------------------------------------------------------------------
+
+export function SettingsPanel({
+  snapshot,
+  boot,
+  showToast,
+  refreshAll,
+  refreshSnapshot,
+  onRestartOnboarding,
+  onClose,
+  onOpenAdmin,
+  onSwitchAccount
+}: {
+  snapshot: AppSnapshot;
+  boot: BootstrapState;
+  showToast: (m: string, e?: boolean) => void;
+  refreshAll: () => Promise<void>;
+  refreshSnapshot: () => Promise<void>;
+  onRestartOnboarding: () => void;
+  onClose: () => void;
+  onOpenAdmin: () => void;
+  onSwitchAccount: () => Promise<void>;
+}) {
+  const [section, setSection] = useState<string>('lock');
+  const s = snapshot.settings;
+  const [passCurrent, setPassCurrent] = useState('');
+  const [passNew, setPassNew] = useState('');
+  const [passNew2, setPassNew2] = useState('');
+  const [wrapIdentifier, setWrapIdentifier] = useState(snapshot.user.username || snapshot.user.main_number);
+  const [wrapPassword, setWrapPassword] = useState('');
+  const [displayName, setDisplayName] = useState(snapshot.profile.display_name || '');
+  const [bio, setBio] = useState(snapshot.profile.bio || '');
+  const [avatarUrl, setAvatarUrl] = useState(snapshot.profile.avatar_url || '');
+  const [panicAccountPassword, setPanicAccountPassword] = useState('');
+  const [panicNew, setPanicNew] = useState('');
+  const [panicRemovePasscode, setPanicRemovePasscode] = useState('');
+  const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [notifStatus, setNotifStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setDisplayName(snapshot.profile.display_name || '');
+    setBio(snapshot.profile.bio || '');
+    setAvatarUrl(snapshot.profile.avatar_url || '');
+  }, [snapshot.profile.display_name, snapshot.profile.bio, snapshot.profile.avatar_url]);
+
+  const updateSetting = async (patch: Record<string, unknown>, okMessage?: string) => {
+    const res = await window.squall.updateSettings(patch);
+    if (!res.ok) { showToast(res.error || 'Einstellung konnte nicht gespeichert werden.', true); return false; }
+    await refreshAll();
+    if (okMessage) showToast(okMessage);
+    return true;
+  };
+
+  const changePasscode = async () => {
+    if (passNew.length < 8) { showToast('Neuer Passcode muss mindestens 8 Zeichen lang sein.', true); return; }
+    if (passNew !== passNew2) { showToast('Die neuen Passcodes stimmen nicht überein.', true); return; }
+    setBusy(true);
+    try {
+      const res = await window.squall.changePasscode(passCurrent, passNew);
+      if (res.ok) {
+        showToast('App-Passcode geändert.');
+        setPassCurrent(''); setPassNew(''); setPassNew2('');
+      } else showToast(res.error || 'Passcode konnte nicht geändert werden.', true);
+    } finally { setBusy(false); }
+  };
+
+  const updateAccountWrap = async () => {
+    if (!wrapIdentifier.trim() || !wrapPassword) { showToast('Bitte Kennung und aktuelles Kontopasswort eingeben.', true); return; }
+    setBusy(true);
+    try {
+      const res = await window.squall.updateAccountWrap(wrapIdentifier.trim(), wrapPassword);
+      if (res.ok) {
+        showToast('Kontopasswort-Wrap aktualisiert. Kontopasswort wird nicht gespeichert.');
+        setWrapPassword('');
+      } else showToast(res.error || 'Aktualisierung fehlgeschlagen.', true);
+    } finally { setBusy(false); }
+  };
+
+  const saveProfile = async () => {
+    setBusy(true);
+    try {
+      const res = await window.squall.updateProfile({
+        display_name: displayName.trim(),
+        bio: bio.trim(),
+        avatar_url: avatarUrl.trim(),
+        share_profile: !!snapshot.profile.share_profile,
+        read_receipts_enabled: !!snapshot.profile.read_receipts_enabled
+      });
+      if (res.ok) { showToast('Profil gespeichert.'); await refreshAll(); }
+      else showToast(res.error || 'Profil konnte nicht gespeichert werden.', true);
+    } finally { setBusy(false); }
+  };
+
+  const updateProfileField = async (patch: Record<string, unknown>) => {
+    const res = await window.squall.updateProfile(patch);
+    if (res.ok) { showToast('Profil gespeichert.'); await refreshAll(); }
+    else showToast(res.error || 'Profil konnte nicht gespeichert werden.', true);
+  };
+
+  const testNotification = async () => {
+    try {
+      const res = await window.squall.testNotification();
+      if (!res.supported) setNotifStatus('Benachrichtigungen werden vom System nicht unterstützt.');
+      else if (res.ok) setNotifStatus('Test-Benachrichtigung gesendet (oder vom System unterdrückt, z. B. Do Not Disturb).');
+      else setNotifStatus('Test-Benachrichtigung konnte nicht angezeigt werden.');
+    } catch { setNotifStatus('Test-Benachrichtigung fehlgeschlagen.'); }
+  };
+
+  const setDeadman = async (mode: 'off' | '24h' | '48h' | '7d') => {
+    if (mode !== 'off') {
+      const ok = window.confirm('Dead-Man\'s-Switch aktivieren? Die Frist läuft auch weiter, wenn die App beendet ist. Beim nächsten Start nach Ablauf werden lokale Daten gelöscht.');
+      if (!ok) return;
+    }
+    const res = await window.squall.setDeadman(mode);
+    if (res.ok) { showToast('Dead-Man\'s-Switch gespeichert.'); await refreshAll(); }
+    else showToast(res.error || 'Speichern fehlgeschlagen.', true);
+  };
+
+  const savePanic = async () => {
+    if (!panicAccountPassword || !panicNew) { showToast('Bitte Kontopasswort und neues Panik-Passwort eingeben.', true); return; }
+    setBusy(true);
+    try {
+      const res = await window.squall.setPanicPassword(panicAccountPassword, panicNew);
+      if (res.ok) { showToast('Panik-Passwort gesetzt. Es gilt nur in der Linux-App.'); setPanicAccountPassword(''); setPanicNew(''); await refreshSnapshot(); }
+      else showToast(res.error || 'Panik-Passwort konnte nicht gesetzt werden.', true);
+    } finally { setBusy(false); }
+  };
+
+  const removePanic = async () => {
+    if (!panicRemovePasscode) { showToast('Bitte App-Passcode eingeben.', true); return; }
+    setBusy(true);
+    try {
+      const res = await window.squall.removePanicPassword(panicRemovePasscode);
+      if (res.ok) { showToast('Panik-Passwort entfernt.'); setPanicRemovePasscode(''); await refreshSnapshot(); }
+      else showToast(res.error || 'Entfernen fehlgeschlagen.', true);
+    } finally { setBusy(false); }
+  };
+
+  const backup = async () => {
+    const res = await window.squall.backupKeys();
+    if (res.ok) showToast('Schlüssel-Backup gespeichert. Mit Kontopasswort geschützt; Web-App hat keinen Import.');
+    else if (res.error !== 'Abgebrochen.') showToast(res.error || 'Backup fehlgeschlagen.', true);
+  };
+
+  const toggleKeyring = async (enabled: boolean) => {
+    setBusy(true);
+    try {
+      const res = await window.squall.setKeyring(enabled);
+      if (res.ok) { showToast(enabled ? 'Schnellentsperrung aktiviert.' : 'Schnellentsperrung deaktiviert.'); await refreshAll(); }
+      else showToast(res.error || 'Aktion fehlgeschlagen.', true);
+    } finally { setBusy(false); }
+  };
+
+  const toggleAutoStart = async (enabled: boolean) => {
+    const res = await window.squall.setAutoStart(enabled);
+    if (res.ok) { showToast(enabled ? 'Autostart aktiviert.' : 'Autostart deaktiviert.'); await refreshAll(); }
+    else showToast(res.error || 'Autostart konnte nicht geändert werden.', true);
+  };
+
+  const toggleAutoUnlock = async (enabled: boolean) => {
+    const res = await window.squall.setAutoUnlock(enabled);
+    if (res.ok) { showToast(enabled ? 'Automatisches Entsperren aktiviert.' : 'Automatisches Entsperren deaktiviert.'); await refreshAll(); }
+    else showToast(res.error || 'Aktion fehlgeschlagen.', true);
+  };
+
+  const desktopIntegration = async (action: 'install' | 'remove') => {
+    const res = await window.squall.desktopIntegration(action);
+    if (res.ok) { showToast(action === 'install' ? 'Desktop-Integration eingerichtet (squall:// registriert).' : 'Desktop-Integration entfernt.'); await refreshSnapshot(); }
+    else showToast(res.error || 'Desktop-Integration fehlgeschlagen.', true);
+  };
+
+  const deactivate = async () => {
+    if (!window.confirm('Konto wirklich deaktivieren? Danach wirst du lokal abgemeldet.')) return;
+    const res = await window.squall.deactivateAccount();
+    if (!res.ok) showToast(res.error || 'Konto konnte nicht deaktiviert werden.', true);
+  };
+
+  const deleteAccount = async () => {
+    if (deleteConfirm !== snapshot.user.username) { showToast('Zur Bestätigung muss der eigene Nutzername exakt eingegeben werden.', true); return; }
+    if (!window.confirm('Konto unwiderruflich löschen? D1-Daten werden entfernt; R2-Dateien bleiben serverseitig bestehen. Danach lokal abmelden.')) return;
+    const res = await window.squall.deleteAccount(deleteConfirm);
+    if (!res.ok) showToast(res.error || 'Konto konnte nicht gelöscht werden.', true);
+  };
+
+  const sections: Array<{ key: string; label: string }> = [
+    { key: 'lock', label: 'App-Sperre' },
+    { key: 'background', label: 'Hintergrund' },
+    { key: 'profile', label: 'Profil' },
+    { key: 'appearance', label: 'Darstellung' },
+    { key: 'notifications', label: 'Benachrichtigungen' },
+    { key: 'security', label: 'Sicherheit' },
+    ...(snapshot.profile.is_admin ? [{ key: 'admin', label: 'Admin-Dashboard' }] : []),
+    { key: 'linux', label: 'Linux-Integration' },
+    { key: 'account', label: 'Konto' }
+  ];
+
+  return (
+    <Modal title="Einstellungen" onClose={onClose} width={760}>
+      <div className="settings-layout">
+        <nav className="settings-nav">
+          {sections.map((sec) => (
+            <button key={sec.key} className={`settings-nav-btn ${section === sec.key ? 'active' : ''}`} onClick={() => setSection(sec.key)}>{sec.label}</button>
+          ))}
+        </nav>
+        <div className="settings-content">
+          {section === 'lock' && (
+            <>
+              <h3>App-Sperre</h3>
+              <div className="settings-card">
+                <strong>App-Passcode ändern</strong>
+                <p className="muted small">Der Vault-DEK bleibt erhalten; nur der Passcode-Wrap wird neu erzeugt.</p>
+                <input type="password" value={passCurrent} onChange={(e) => setPassCurrent(e.target.value)} placeholder="Aktueller App-Passcode" autoComplete="current-password" />
+                <input type="password" value={passNew} onChange={(e) => setPassNew(e.target.value)} placeholder="Neuer App-Passcode (min. 8 Zeichen)" autoComplete="new-password" />
+                <input type="password" value={passNew2} onChange={(e) => setPassNew2(e.target.value)} placeholder="Neuer App-Passcode wiederholen" autoComplete="new-password" />
+                <button className="btn small primary" disabled={busy} onClick={() => void changePasscode()}>Passcode ändern</button>
+              </div>
+              <div className="settings-card">
+                <strong>Kontopasswort-Wrap aktualisieren</strong>
+                <p className="muted small">Falls das Kontopasswort außerhalb der App geändert wurde oder der Wrap veraltet ist. Das Passwort wird nicht gespeichert; bei Fehler bleibt der alte Wrap erhalten.</p>
+                <input value={wrapIdentifier} onChange={(e) => setWrapIdentifier(e.target.value)} placeholder="Nutzername oder Haupt-ID" autoComplete="username" />
+                <input type="password" value={wrapPassword} onChange={(e) => setWrapPassword(e.target.value)} placeholder="Aktuelles Kontopasswort" autoComplete="current-password" />
+                <button className="btn small primary" disabled={busy} onClick={() => void updateAccountWrap()}>Kontopasswort-Wrap aktualisieren</button>
+              </div>
+              <div className="settings-card">
+                <strong>Schnellentsperrung über Systemschlüsselbund</strong>
+                {snapshot.keyringAvailable ? (
+                  <Toggle checked={snapshot.keyringEnabled} disabled={busy} onChange={(v) => void toggleKeyring(v)} label="Systemschlüsselbund verwenden (Secret Service)" />
+                ) : (
+                  <p className="muted small">Nicht verfügbar: Auf diesem System gibt es keinen sicheren Secret Service (oder nur den unsicheren basic_text-Speicher). Der App-Passcode ist erforderlich.</p>
+                )}
+                <p className="muted small">Wenn der Schlüsselbund zurückgesetzt wird, bleibt der Passcode-Fallback bestehen; die Schnellentsperrung kann danach neu aktiviert werden.</p>
+              </div>
+              <div className="settings-card">
+                <strong>Automatisch sperren nach Inaktivität</strong>
+                <select value={s.autoLockMinutes} onChange={(e) => void updateSetting({ autoLockMinutes: Number(e.target.value) }, 'Automatische Sperre gespeichert.')}>
+                  <option value={0}>Aus (Standard)</option>
+                  <option value={5}>5 Minuten</option>
+                  <option value={15}>15 Minuten</option>
+                  <option value={30}>30 Minuten</option>
+                  <option value={60}>60 Minuten</option>
+                </select>
+                {s.autoLockMinutes > 0 && <div className="warning-box">Hinweis: Nach dem Autolock sind keine Hintergrundanrufe und keine Benachrichtigungen mehr möglich, bis du wieder entsperrst. Die System-Bildschirmsperre ist davon unabhängig.</div>}
+              </div>
+            </>
+          )}
+
+          {section === 'background' && (
+            <>
+              <h3>Hintergrund</h3>
+              <div className="settings-card">
+                <Toggle
+                  checked={s.closeToTray}
+                  onChange={(v) => void updateSetting({ closeToTray: v }, v ? 'Schließen in den Tray aktiviert.' : 'Schließen beendet die App.')}
+                  label="Beim Schließen in den Tray (Fenster bleibt im Hintergrund aktiv)"
+                />
+                <p className="muted small">Voraussetzung für Anrufe und Benachrichtigungen bei geschlossenem Fenster: Der Prozess läuft weiter und der Vault ist entsperrt. Ohne Tray-Unterstützung (z. B. GNOME ohne AppIndicator) beendet Schließen die App. „Beenden“ im Tray beendet alles.</p>
+              </div>
+              <div className="settings-card">
+                <Toggle
+                  checked={s.autoStart}
+                  disabled={!snapshot.packaged}
+                  onChange={(v) => void toggleAutoStart(v)}
+                  label="Beim Anmelden automatisch starten"
+                />
+                {!snapshot.packaged && <p className="muted small">Nur in der paketierten AppImage verfügbar.</p>}
+                <Toggle
+                  checked={s.autoUnlock}
+                  disabled={!snapshot.keyringEnabled || !snapshot.keyringAvailable}
+                  onChange={(v) => void toggleAutoUnlock(v)}
+                  label="Beim Anmelden automatisch entsperren (nur mit aktiver Schnellentsperrung)"
+                />
+                <p className="muted small">Autostart startet die App mit --hidden. Ohne aktive Schnellentsperrung bleibt sie gesperrt, zeigt den Lock-Screen und empfängt nichts. Wird die AppImage verschoben/umbenannt, aktualisiert ein manueller Start den Autostart-Pfad.</p>
+              </div>
+              <div className="settings-card">
+                <strong>Grenzen</strong>
+                <p className="muted small">Ist die App beendet, abgestürzt oder der Vault gesperrt, gibt es keine Benachrichtigungen und keine Anrufe. Es gibt keinen Linux-Push-Kanal, der einen beendeten Prozess weckt. Unter Wayland können Compositor-Regeln Fokus/Always-on-top einschränken; Do Not Disturb und fehlende Benachrichtigungsdienste werden respektiert.</p>
+              </div>
+            </>
+          )}
+
+          {section === 'profile' && (
+            <>
+              <h3>Profil</h3>
+              <div className="settings-card">
+                <div className="row-gap">
+                  <Avatar name={snapshot.profile.display_name || snapshot.profile.username || snapshot.user.username} url={avatarUrl || snapshot.profile.avatar_url} size={48} />
+                  <div><strong>{snapshot.user.username}</strong><div className="muted small">Haupt-ID: {snapshot.user.main_number}</div></div>
+                </div>
+                <label className="field"><span>Anzeigename</span><input value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={60} /></label>
+                <label className="field"><span>Bio</span><input value={bio} onChange={(e) => setBio(e.target.value)} maxLength={160} /></label>
+                <label className="field"><span>Avatar-URL (http/https)</span><input value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} maxLength={1000} placeholder="https://…" /></label>
+                <button className="btn small primary" disabled={busy} onClick={() => void saveProfile()}>Profil speichern</button>
+              </div>
+              <div className="settings-card">
+                <Toggle checked={!!snapshot.profile.share_profile} onChange={(v) => void updateProfileField({ share_profile: v })} label="Profilname & Bild teilen" />
+                <Toggle checked={!!snapshot.profile.read_receipts_enabled} onChange={(v) => void updateProfileField({ read_receipts_enabled: v })} label="Lesebestätigungen senden und anzeigen" />
+                <p className="muted small">Ist „Lesebestätigungen“ aus, sendest du keine Lesebestätigungen und siehst keine von anderen.</p>
+              </div>
+            </>
+          )}
+
+          {section === 'appearance' && (
+            <>
+              <h3>Darstellung</h3>
+              <div className="settings-card">
+                <label className="field"><span>Design</span>
+                  <select value={s.theme} onChange={(e) => void updateSetting({ theme: e.target.value })}>
+                    <option value="system">System</option>
+                    <option value="light">Hell</option>
+                    <option value="dark">Dunkel</option>
+                  </select>
+                </label>
+                <label className="field"><span>Chat-Schriftgröße: {s.fontSize} px</span>
+                  <input type="range" min={12} max={22} step={0.5} value={s.fontSize} onChange={(e) => void updateSetting({ fontSize: Number(e.target.value) })} />
+                </label>
+                <label className="field"><span>Blasengröße: {s.bubbleSize} %</span>
+                  <input type="range" min={50} max={88} step={1} value={s.bubbleSize} onChange={(e) => void updateSetting({ bubbleSize: Number(e.target.value) })} />
+                </label>
+                <label className="field"><span>Chat-Theme</span>
+                  <select value={s.chatTheme} onChange={(e) => void updateSetting({ chatTheme: e.target.value })}>
+                    {CHAT_THEMES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                  </select>
+                </label>
+                <div className="field">
+                  <span>Eigene Blasenfarbe</span>
+                  <div className="row-gap">
+                    <input type="color" value={/^#[0-9a-fA-F]{6}$/.test(s.bubbleColor) ? s.bubbleColor : '#007aff'} onChange={(e) => void updateSetting({ bubbleColor: e.target.value })} aria-label="Eigene Blasenfarbe" />
+                    <code>{s.bubbleColor || 'Standard'}</code>
+                    <button className="btn small secondary" onClick={() => void updateSetting({ bubbleColor: '' }, 'Blasenfarbe zurückgesetzt.')}>Zurücksetzen</button>
+                  </div>
+                </div>
+                <div className="chat-preview">
+                  <div className="bubble">So sehen Nachrichten aus.</div>
+                  <div className="bubble own">Das ist deine eigene Blase.</div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {section === 'notifications' && (
+            <>
+              <h3>Benachrichtigungen</h3>
+              <div className="settings-card">
+                <Toggle checked={s.notificationsEnabled} onChange={(v) => void updateSetting({ notificationsEnabled: v })} label="Benachrichtigungen für neue Nachrichten" />
+                <Toggle checked={s.messagePreview} onChange={(v) => void updateSetting({ messagePreview: v })} label="Nachrichtenvorschau anzeigen (Standard aus)" />
+                <Toggle checked={s.muteMessages} onChange={(v) => void updateSetting({ muteMessages: v })} label="Nachrichten stumm (Tray-Schalter)" />
+                <p className="muted small">Eingehende Anrufe bleiben von diesen Schaltern unabhängig: Sie öffnen weiterhin das Anruffenster und läuten maximal 45 Sekunden. Vorschau nur bei entsperrtem Vault, max. 140 Zeichen. Bei gesperrtem Vault: keine Benachrichtigungen.</p>
+                <div className="row-gap">
+                  <button className="btn small secondary" onClick={() => void testNotification()}>Test-Benachrichtigung</button>
+                  <span className="muted small">Status: {boot.notificationsSupported ? 'aktiv (Systemdienst)' : 'vom System nicht unterstützt'}</span>
+                </div>
+                {notifStatus && <div className="status-line">{notifStatus}</div>}
+              </div>
+            </>
+          )}
+
+          {section === 'security' && (
+            <>
+              <h3>Sicherheit</h3>
+              <div className="settings-card">
+                <Toggle checked={s.padding} onChange={(v) => void updateSetting({ padding: v }, 'Nachrichtengröße wird ausgeglichen.')} label="Nachrichtengröße ausgleichen (Padding)" />
+                <Toggle checked={s.watermark} onChange={(v) => void updateSetting({ watermark: v }, 'Wasserzeichen aktualisiert.')} label="Wasserzeichen im Chat und in der Bildansicht" />
+                <p className="muted small">Wasserzeichen wird nicht in gesendete Medien eingebrannt. Padding ist optional (Standard aus) und wird beim Entschlüsseln immer erkannt.</p>
+              </div>
+              <div className="settings-card">
+                <strong>Dead-Man's-Switch</strong>
+                <p className="muted small">Prüft die Frist beim Start (vor dem Entsperren) und während der Laufzeit etwa jede Minute. Bei Ablauf werden lokale Daten (Vault, Cache, prefs) gelöscht. Die Frist läuft auch bei beendeter App weiter und greift beim nächsten Start. Kein Server-Wipe. Uhrmanipulation oder manuelles Löschen der Dateien sind nicht abgesichert.</p>
+                <select value={snapshot.deadman} onChange={(e) => void setDeadman(e.target.value as 'off' | '24h' | '48h' | '7d')}>
+                  <option value="off">Aus (Standard)</option>
+                  <option value="24h">24 Stunden</option>
+                  <option value="48h">48 Stunden</option>
+                  <option value="7d">7 Tage</option>
+                </select>
+              </div>
+              <div className="settings-card">
+                <strong>Panik-Passwort</strong>
+                <p className="muted small">Wird am Lock-Screen unter „Mit Passwort entsperren“ vor dem Kontopasswort-Wrap geprüft. Ein Treffer löscht lokal still alle Daten und zeigt eine generische Fehlermeldung – ohne Server-Aufruf. Ein in der Web-App gesetztes Panik-Passwort gilt hier nicht. Status: {snapshot.panicSet ? 'gesetzt' : 'nicht gesetzt'}.</p>
+                {snapshot.panicSet ? (
+                  <>
+                    <p className="muted small">Zum Entfernen App-Passcode eingeben — oder ein neues Panik-Passwort setzen (ersetzt das alte):</p>
+                    <div className="inline-form">
+                      <input type="password" value={panicRemovePasscode} onChange={(e) => setPanicRemovePasscode(e.target.value)} placeholder="App-Passcode" autoComplete="current-password" />
+                      <button className="btn small secondary" disabled={busy} onClick={() => void removePanic()}>Panik-Passwort entfernen</button>
+                    </div>
+                  </>
+                ) : null}
+                <label className="field"><span>Aktuelles Kontopasswort (zur Bestätigung)</span><input type="password" value={panicAccountPassword} onChange={(e) => setPanicAccountPassword(e.target.value)} autoComplete="current-password" /></label>
+                <label className="field"><span>{snapshot.panicSet ? 'Neues Panik-Passwort' : 'Panik-Passwort'} (min. 6 Zeichen, != App-Passcode/Kontopasswort)</span><input type="password" value={panicNew} onChange={(e) => setPanicNew(e.target.value)} autoComplete="new-password" /></label>
+                <button className="btn small primary" disabled={busy} onClick={() => void savePanic()}>Panik-Passwort speichern</button>
+              </div>
+              <div className="settings-card">
+                <strong>Schlüssel-Backup</strong>
+                <p className="muted small">Exportiert nur das bereits mit dem Kontopasswort verschlüsselte encrypted_private_key plus Metadaten (Datei squall-keys-backup-&lt;ID&gt;.json). Kein privates JWK im Klartext, kein Cloud-Upload.</p>
+                <button className="btn small secondary" onClick={() => void backup()}><Icon name="download" size={14} /> Schlüssel-Backup herunterladen</button>
+                <p className="muted small">Mit Kontopasswort geschützt; Web-App hat keinen Import.</p>
+              </div>
+              <div className="settings-card">
+                <strong>Einführungstour</strong>
+                <button className="btn small secondary" onClick={onRestartOnboarding}>Einführungstour erneut starten</button>
+              </div>
+            </>
+          )}
+
+          {section === 'admin' && snapshot.profile.is_admin && (
+            <>
+              <h3>Admin-Dashboard</h3>
+              <div className="settings-card">
+                <p className="muted small">Nur mit Admin-Konto sichtbar. Enthält Statistiken, Einladungscodes, Banner &amp; System, Nutzer und Support-Tickets.</p>
+                <button className="btn primary" onClick={onOpenAdmin}>Admin-Dashboard öffnen</button>
+              </div>
+            </>
+          )}
+
+          {section === 'linux' && (
+            <>
+              <h3>Linux-Integration</h3>
+              {snapshot.sandboxDisabled && (
+                <div className="sandbox-warning compact" role="alert">
+                  <Icon name="alert" size={16} />
+                  <span><strong>Chromium-Sandbox ist auf diesem System deaktiviert.</strong> Richte ein AppArmor-Profil <code>squall-appimage</code> für die AppImage ein (siehe README). Kein systemweites Abschalten von AppArmor empfohlen.</span>
+                </div>
+              )}
+              <div className="settings-card">
+                <strong>Desktop-Integration &amp; squall://</strong>
+                <p className="muted small">Installiert eine .desktop-Datei samt Icons in ~/.local/share/applications bzw. ~/.local/share/icons und registriert das Schema squall:// (ohne Root). Wird die AppImage verschoben oder umbenannt, Integration erneut ausführen. Entfernen löscht nur die von dieser App geschriebenen Dateien.</p>
+                <div className="row-gap">
+                  <button className="btn small primary" disabled={!snapshot.packaged} onClick={() => void desktopIntegration('install')}>{snapshot.desktopIntegration ? 'Desktop-Integration aktualisieren' : 'Desktop-Integration einrichten'}</button>
+                  {snapshot.desktopIntegration && <button className="btn small secondary" onClick={() => void desktopIntegration('remove')}>Entfernen</button>}
+                </div>
+                {!snapshot.packaged && <p className="muted small">Nur in der paketierten AppImage verfügbar.</p>}
+                <p className="muted small">Unterstützte Links: squall://chat/&lt;Nummer|Nutzername&gt;, squall://action/new-chat, squall://action/settings, squall://action/support, squall://admin/dashboard.</p>
+              </div>
+              <div className="settings-card">
+                <strong>App-Informationen</strong>
+                <div className="kv-row"><span>Version</span><code>{snapshot.version}</code></div>
+                <div className="kv-row"><span>Plattform</span><code>{snapshot.platform}</code></div>
+                <div className="kv-row"><span>Paketiert (AppImage)</span><code>{snapshot.packaged ? 'ja' : 'nein (Dev)'}</code></div>
+                <div className="kv-row"><span>Sandbox</span><code>{snapshot.sandboxDisabled ? 'deaktiviert' : 'aktiv'}</code></div>
+                <div className="kv-row"><span>Benachrichtigungen</span><code>{boot.notificationsSupported ? 'unterstützt' : 'nicht unterstützt'}</code></div>
+                <p className="muted small">Kein automatisches Update: Neue Version = neue AppImage. Keine Telemetrie, kein Crash-Reporting, keine Cloud-Syncs. Systemabhängigkeiten (Grafik, Audio, Kamera, Benachrichtigungen, Tray/StatusNotifier, Secret Service) kommen vom System.</p>
+              </div>
+            </>
+          )}
+
+          {section === 'account' && (
+            <>
+              <h3>Konto</h3>
+              <div className="settings-card">
+                <strong>{snapshot.user.username}</strong>
+                <div className="muted small">Haupt-ID: {snapshot.user.main_number}</div>
+                <div className="row-gap wrap">
+                  <button className="btn small secondary" onClick={() => void window.squall.lock()}><Icon name="lock" size={14} /> Jetzt sperren</button>
+                  <button className="btn small secondary" onClick={() => { if (window.confirm('Abmelden? Lokaler Vault, Cache und Einstellungen werden gelöscht.')) void window.squall.logout(); }}><Icon name="logout" size={14} /> Abmelden</button>
+                  <button className="btn small danger" onClick={() => { if (window.confirm('Notfall-Sperre: Anruf beenden, Schlüssel/Token löschen und alle lokalen Daten löschen?')) void window.squall.emergencyLock(); }}>Notfall-Sperre</button>
+                  <button className="btn small secondary" onClick={() => void onSwitchAccount()}>Konto wechseln</button>
+                </div>
+                <p className="muted small">Abmelden/Notfall-Sperre löscht lokale Daten; das JWT bleibt serverseitig bis zum Ablauf gültig (kein Server-Logout-Endpunkt). Die gespeicherte Kennung bleibt zur Anzeige erhalten; „Konto wechseln“ löscht sie.</p>
+              </div>
+              <div className="settings-card">
+                <strong>Konto deaktivieren</strong>
+                <p className="muted small">Deaktiviert das Konto auf dem Server und meldet lokal ab. Kein sofortiges Löschen.</p>
+                <button className="btn small secondary" onClick={() => void deactivate()}>Konto deaktivieren</button>
+              </div>
+              <div className="settings-card">
+                <strong>Konto unwiderruflich löschen</strong>
+                <p className="muted small">Entfernt D1-Daten des Kontos. R2-Dateien bleiben serverseitig bestehen. Zur Bestätigung eigenen Nutzernamen eingeben: <code>{snapshot.user.username}</code></p>
+                <div className="inline-form">
+                  <input value={deleteConfirm} onChange={(e) => setDeleteConfirm(e.target.value)} placeholder={snapshot.user.username} />
+                  <button className="btn small danger" disabled={deleteConfirm !== snapshot.user.username} onClick={() => void deleteAccount()}>Konto löschen</button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Support panel
+// ---------------------------------------------------------------------------
+
+const CATEGORIES: Array<{ value: string; label: string }> = [
+  { value: 'Allgemein', label: 'Allgemein' },
+  { value: 'Konto', label: 'Konto & Login' },
+  { value: 'Sicherheit', label: 'Sicherheit & Datenschutz' },
+  { value: 'Technisches Problem', label: 'Technisches Problem' },
+  { value: 'Sonstiges', label: 'Sonstiges' }
+];
+
+function ticketStatusLabel(status?: string): string {
+  if (status === 'in_progress') return 'In Bearbeitung';
+  if (status === 'resolved') return 'Gelöst';
+  return 'Offen';
+}
+
+export function SupportPanel({ snapshot, showToast, refreshSnapshot, onBack }: {
+  snapshot: AppSnapshot;
+  showToast: (m: string, e?: boolean) => void;
+  refreshSnapshot: () => Promise<void>;
+  onBack: () => void;
+}) {
+  const [tickets, setTickets] = useState<SupportTicket[]>(snapshot.supportTickets || []);
+  const [subject, setSubject] = useState('');
+  const [category, setCategory] = useState('Allgemein');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [sent, setSent] = useState(false);
+
+  const loadTickets = useCallback(async () => {
+    try {
+      const res = await window.squall.getSupportTickets();
+      if (res.ok && res.tickets) setTickets(res.tickets);
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => { void loadTickets(); }, [loadTickets]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!subject.trim()) { setError('Bitte einen Betreff eingeben.'); return; }
+    if (subject.length > 120) { setError('Betreff darf maximal 120 Zeichen lang sein.'); return; }
+    if (!message.trim()) { setError('Bitte eine Nachricht eingeben.'); return; }
+    if (message.length > 5000) { setError('Nachricht darf maximal 5000 Zeichen lang sein.'); return; }
+    setBusy(true); setError('');
+    try {
+      const res = await window.squall.createSupportTicket({ subject: subject.trim(), category, message: message.trim() });
+      if (!res.ok) { setError(res.error || 'Ticket konnte nicht gesendet werden.'); return; }
+      setSubject(''); setCategory('Allgemein'); setMessage('');
+      setSent(true);
+      showToast('Ticket gesendet.');
+      await loadTickets();
+      await refreshSnapshot();
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="chat-view support-panel">
+      <header className="chat-header">
+        <button className="icon-btn back-btn" onClick={onBack} aria-label="Zurück"><Icon name="back" /></button>
+        <div className="avatar support-avatar"><Icon name="info" size={20} /></div>
+        <div className="chat-title">
+          <strong>Offizieller Support</strong>
+          <span className="muted small">Kein E2EE-Chat – erstelle ein Ticket und sieh dir deine Tickets an.</span>
+        </div>
+      </header>
+      <div className="chat-messages support-content">
+        <div className="support-grid">
+          <form className="settings-card" onSubmit={submit}>
+            <h3>Ticket erstellen</h3>
+            <p className="muted small">Das Systemkonto 11111111 ist kein Chatpartner. Antworten eines Admins erscheinen als normale Ende-zu-Ende-verschlüsselte Direktnachricht von seinem Konto.</p>
+            <label className="field"><span>Betreff (max. 120)</span><input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={120} disabled={busy} /></label>
+            <label className="field"><span>Kategorie</span>
+              <select value={category} onChange={(e) => setCategory(e.target.value)} disabled={busy}>
+                {CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+              </select>
+            </label>
+            <label className="field"><span>Nachricht (max. 5000)</span><textarea rows={5} value={message} onChange={(e) => setMessage(e.target.value)} maxLength={5000} disabled={busy} /></label>
+            {error && <div className="status-line error">{error}</div>}
+            {sent && <div className="ok-line"><Icon name="check" size={16} /> Ticket gesendet</div>}
+            <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Wird gesendet…' : 'Ticket senden'}</button>
+          </form>
+          <div className="settings-card">
+            <div className="row-between">
+              <h3>Meine Tickets</h3>
+              <button className="btn small secondary" onClick={() => void loadTickets()}>Aktualisieren</button>
+            </div>
+            {tickets.length === 0 && <div className="muted small">Noch keine Tickets.</div>}
+            <div className="ticket-list">
+              {tickets.map((t) => (
+                <div key={t.id || `${t.subject}-${t.created_at}`} className="ticket-row">
+                  <div className="row-between">
+                    <strong>{t.subject || 'Ticket'}</strong>
+                    <span className={`badge ${(t.status || t.ticket_status) === 'resolved' ? 'badge-ok' : (t.status || t.ticket_status) === 'in_progress' ? 'badge-warn' : ''}`}>{ticketStatusLabel(t.status || t.ticket_status)}</span>
+                  </div>
+                  {t.message && <div className="muted small">{t.message}</div>}
+                  <div className="muted small">{t.category ? `${t.category} • ` : ''}{t.created_at ? formatDateTime(Date.parse(t.created_at)) : ''}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Admin dashboard
+// ---------------------------------------------------------------------------
+
+export function AdminPanel({ snapshot, showToast, reloadTick, onClose, onOpenChat }: {
+  snapshot: AppSnapshot;
+  showToast: (m: string, e?: boolean) => void;
+  reloadTick: number;
+  onClose: () => void;
+  onOpenChat: (number: string) => void;
+}) {
+  const [tab, setTab] = useState<'stats' | 'invites' | 'settings' | 'users' | 'tickets'>('stats');
+  const [stats, setStats] = useState<Record<string, number> | null>(null);
+  const [invites, setInvites] = useState<Array<Record<string, unknown>>>([]);
+  const [users, setUsers] = useState<Array<Record<string, unknown>>>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [newInviteMax, setNewInviteMax] = useState(1);
+  const [newInviteCode, setNewInviteCode] = useState('');
+  const [requireInvite, setRequireInvite] = useState(false);
+  const [maintenanceEnabled, setMaintenanceEnabled] = useState(false);
+  const [maintenanceMessage, setMaintenanceMessage] = useState('Plattform befindet sich derzeit im Wartungsmodus.');
+  const [bannerEnabled, setBannerEnabled] = useState(false);
+  const [bannerText, setBannerText] = useState('');
+  const [bannerType, setBannerType] = useState<'info' | 'warning' | 'beta'>('info');
+  const [bannerLocation, setBannerLocation] = useState<'home' | 'global'>('home');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+
+  const loadSettings = useCallback(async () => {
+    const res = await window.squall.adminGetSettings();
+    if (!res.ok || !res.data) return;
+    for (const item of res.data) {
+      const v = item.value as Record<string, unknown> | undefined;
+      if (item.key === 'require_invite_code') setRequireInvite(!!(v && v.enabled));
+      if (item.key === 'maintenance_mode' && v) {
+        setMaintenanceEnabled(!!v.enabled);
+        setMaintenanceMessage(String(v.message || 'Plattform befindet sich derzeit im Wartungsmodus.'));
+      }
+      if (item.key === 'banner_config' && v) {
+        setBannerEnabled(!!v.enabled);
+        setBannerText(String(v.text || ''));
+        setBannerType((v.type as 'info' | 'warning' | 'beta') || 'info');
+        setBannerLocation((v.location as 'home' | 'global') || 'home');
+      }
+    }
+  }, []);
+
+  const loadTab = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      if (tab === 'stats') {
+        const res = await window.squall.adminStats();
+        if (res.ok && res.data) setStats(res.data); else setError(res.error || 'Statistiken konnten nicht geladen werden.');
+      } else if (tab === 'invites') {
+        const res = await window.squall.adminInvites();
+        if (res.ok && res.data) setInvites(res.data); else setError(res.error || 'Einladungscodes konnten nicht geladen werden.');
+      } else if (tab === 'users') {
+        const res = await window.squall.adminUsers();
+        if (res.ok && res.data) setUsers(res.data); else setError(res.error || 'Nutzer konnten nicht geladen werden.');
+      } else if (tab === 'tickets') {
+        const res = await window.squall.adminSupportTickets();
+        if (res.ok && res.data) setTickets(res.data); else setError(res.error || 'Tickets konnten nicht geladen werden.');
+      } else if (tab === 'settings') {
+        await loadSettings();
+      }
+    } catch {
+      setError('Daten konnten nicht geladen werden.');
+    } finally { setLoading(false); }
+  }, [tab, loadSettings]);
+
+  useEffect(() => { void loadTab(); }, [loadTab, reloadTick]);
+
+  const saveSetting = async (key: string, value: unknown, okMsg: string) => {
+    setBusy(true); setError('');
+    try {
+      const res = await window.squall.adminSaveSetting(key, value);
+      if (res.ok) showToast(okMsg); else setError(res.error || 'Einstellung konnte nicht gespeichert werden.');
+    } finally { setBusy(false); }
+  };
+
+  const toggleRequireInvite = async (checked: boolean) => {
+    if (!window.confirm(`Einladungspflicht wirklich ${checked ? 'aktivieren' : 'deaktivieren'}?`)) return;
+    await saveSetting('require_invite_code', { enabled: checked }, checked ? 'Einladungspflicht aktiviert.' : 'Einladungspflicht deaktiviert.');
+    setRequireInvite(checked);
+  };
+
+  const toggleMaintenance = async (checked: boolean) => {
+    if (!window.confirm(`Wartungsmodus wirklich ${checked ? 'aktivieren' : 'deaktivieren'}? Im Wartungsmodus können sich nur Admins anmelden.`)) return;
+    await saveSetting('maintenance_mode', { enabled: checked, message: maintenanceMessage.trim() || 'Plattform befindet sich derzeit im Wartungsmodus.' }, checked ? 'Wartungsmodus aktiviert.' : 'Wartungsmodus deaktiviert.');
+    setMaintenanceEnabled(checked);
+  };
+
+  const saveBanner = async () => {
+    if (bannerText.length > 500) { showToast('Bannertext ist zu lang.', true); return; }
+    await saveSetting('banner_config', { enabled: bannerEnabled, text: bannerText, type: bannerType, location: bannerLocation }, 'Banner gespeichert.');
+  };
+
+  const createInvite = async () => {
+    if (newInviteMax < 1 || newInviteMax > 10000) { showToast('max_uses muss zwischen 1 und 10000 liegen.', true); return; }
+    setBusy(true);
+    try {
+      const res = await window.squall.adminCreateInvite(newInviteMax, newInviteCode.trim() || undefined);
+      if (res.ok) { showToast('Einladungscode erstellt.'); setNewInviteCode(''); setNewInviteMax(1); await loadTab(); }
+      else showToast(res.error || 'Code konnte nicht erstellt werden.', true);
+    } finally { setBusy(false); }
+  };
+
+  const deleteInvite = async (code: string) => {
+    if (!window.confirm(`Einladungscode ${code} löschen?`)) return;
+    const res = await window.squall.adminDeleteInvite(code);
+    if (res.ok) { showToast('Einladungscode gelöscht.'); await loadTab(); }
+    else showToast(res.error || 'Code konnte nicht gelöscht werden.', true);
+  };
+
+  const toggleFreeze = async (userId: string, current: boolean, username: string) => {
+    if (current && !window.confirm(`Nutzer ${username} einfrieren?`)) return;
+    const res = await window.squall.adminToggleFreeze(userId, !current);
+    if (res.ok) { showToast(current ? 'Nutzer freigegeben.' : 'Nutzer eingefroren.'); await loadTab(); }
+    else showToast(res.error || 'Aktion fehlgeschlagen.', true);
+  };
+
+  const updateTicket = async (ticket: SupportTicket, status: 'open' | 'in_progress' | 'resolved', withReply: boolean, openChat: boolean) => {
+    const reply = withReply ? (replyDrafts[ticket.id] || '').trim() : undefined;
+    if (withReply) {
+      if (!reply) { showToast('Bitte eine Antwort eingeben.', true); return; }
+      if (!/^[0-9]{8}$/.test(ticket.user_number || '')) { showToast('Keine gültige Nutzernummer für den Chat vorhanden.', true); return; }
+      if (window.confirm('Hinweis: reply_message erzeugt nur einen Push (für Linux-Nutzer wirkungslos). Die eigentliche Antwort schreibst du danach als normale E2EE-Direktnachricht aus deinem Admin-Konto. Fortfahren?')) {
+        const res = await window.squall.adminUpdateTicket({ ticketId: ticket.id, status, replyMessage: reply });
+        if (!res.ok) { showToast(res.error || 'Ticket konnte nicht aktualisiert werden.', true); return; }
+      } else return;
+    } else {
+      const res = await window.squall.adminUpdateTicket({ ticketId: ticket.id, status });
+      if (!res.ok) { showToast(res.error || 'Ticket konnte nicht aktualisiert werden.', true); return; }
+    }
+    if (openChat && ticket.user_number) {
+      onOpenChat(ticket.user_number);
+    } else {
+      showToast('Ticket aktualisiert.');
+      await loadTab();
+    }
+  };
+
+  const filteredUsers = users.filter((u) => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return true;
+    return String(u.username || '').toLowerCase().includes(q) || String(u.main_number || '').includes(q);
+  });
+
+  const formatStat = (value: number | undefined): string => {
+    if (value === undefined) return '–';
+    return value.toLocaleString('de-DE');
+  };
+
+  return (
+    <Modal title="Admin-Dashboard" onClose={onClose} width={900}>
+      {!snapshot.profile.is_admin ? (
+        <div className="status-line error">Zugriff verweigert. Admin-Rechte erforderlich.</div>
+      ) : (
+        <>
+          <div className="tabs-row" role="tablist">
+            {([['stats', 'Statistiken'], ['invites', 'Einladungscodes'], ['settings', 'Banner & System'], ['users', 'Nutzer'], ['tickets', 'Support-Tickets']] as const).map(([key, label]) => (
+              <button key={key} role="tab" aria-selected={tab === key} className={`tab-btn ${tab === key ? 'active' : ''}`} onClick={() => { setTab(key); setError(''); }}>{label}</button>
+            ))}
+          </div>
+          {loading && <div className="status-line">Wird geladen…</div>}
+          {error && <div className="status-line error">{error}</div>}
+
+          {tab === 'stats' && (
+            <div className="admin-stats">
+              {stats ? (
+                <>
+                  <div className="stat-card"><span className="muted small">Aktive Nutzer</span><strong>{formatStat(stats.activeUsers)}</strong></div>
+                  <div className="stat-card"><span className="muted small">Burner-Nummern</span><strong>{formatStat(stats.burnerNumbers)}</strong></div>
+                  <div className="stat-card"><span className="muted small">Nachrichten</span><strong>{formatStat(stats.messageCount)}</strong></div>
+                  <div className="stat-card"><span className="muted small">Speicherobjekte</span><strong>{formatStat(stats.storageCount)}</strong></div>
+                  <div className="stat-card"><span className="muted small">Speichergröße</span><strong>{formatBytes(stats.storageSizeBytes || 0)}</strong></div>
+                </>
+              ) : <div className="muted small">Keine Statistikdaten.</div>}
+            </div>
+          )}
+
+          {tab === 'invites' && (
+            <div className="settings-card">
+              <div className="inline-form">
+                <label className="field small-field"><span>max_uses</span><input type="number" min={1} max={10000} value={newInviteMax} onChange={(e) => setNewInviteMax(Number(e.target.value))} /></label>
+                <label className="field small-field"><span>Eigener Code (optional)</span><input value={newInviteCode} onChange={(e) => setNewInviteCode(e.target.value)} maxLength={64} placeholder="wird sonst generiert" /></label>
+                <button className="btn primary" disabled={busy} onClick={() => void createInvite()}>Code erstellen</button>
+              </div>
+              <div className="card-scroll">
+                {invites.length === 0 && <div className="muted small">Keine Einladungscodes.</div>}
+                {invites.map((inv) => {
+                  const code = String(inv.code || '');
+                  return (
+                    <div key={code} className="admin-row">
+                      <div>
+                        <code>{code}</code>
+                        <div className="muted small">Verbrauch: {String(inv.used_count ?? inv.uses ?? 0)} / {String(inv.max_uses ?? '∞')} {inv.is_active === 0 ? '• inaktiv' : ''}</div>
+                      </div>
+                      <div className="row-gap">
+                        <button className="btn small secondary" onClick={() => { void window.squall.copyText(code); showToast('Code kopiert.'); }}>Kopieren</button>
+                        <button className="btn small danger" onClick={() => void deleteInvite(code)}>Löschen</button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {tab === 'settings' && (
+            <>
+              <div className="settings-card">
+                <strong>Einladungspflicht</strong>
+                <Toggle checked={requireInvite} onChange={(v) => void toggleRequireInvite(v)} label="Registrierung nur mit Einladungscode" />
+              </div>
+              <div className="settings-card">
+                <strong>Wartungsmodus</strong>
+                <Toggle checked={maintenanceEnabled} onChange={(v) => void toggleMaintenance(v)} label="Wartungsmodus aktiv" />
+                <label className="field"><span>Wartungsmeldung</span><input value={maintenanceMessage} onChange={(e) => setMaintenanceMessage(e.target.value)} maxLength={300} /></label>
+                <button className="btn small secondary" disabled={busy} onClick={() => void saveSetting('maintenance_mode', { enabled: maintenanceEnabled, message: maintenanceMessage.trim() || 'Plattform befindet sich derzeit im Wartungsmodus.' }, 'Wartungsmodus gespeichert.')}>Meldung speichern</button>
+              </div>
+              <div className="settings-card">
+                <strong>Banner</strong>
+                <Toggle checked={bannerEnabled} onChange={setBannerEnabled} label="Banner anzeigen" />
+                <label className="field"><span>Text</span><textarea rows={2} value={bannerText} onChange={(e) => setBannerText(e.target.value)} maxLength={500} /></label>
+                <div className="row-gap wrap">
+                  <label className="field half"><span>Typ</span>
+                    <select value={bannerType} onChange={(e) => setBannerType(e.target.value as 'info' | 'warning' | 'beta')}>
+                      <option value="info">Info</option>
+                      <option value="warning">Warnung</option>
+                      <option value="beta">Beta</option>
+                    </select>
+                  </label>
+                  <label className="field half"><span>Ort</span>
+                    <select value={bannerLocation} onChange={(e) => setBannerLocation(e.target.value as 'home' | 'global')}>
+                      <option value="home">Startseite</option>
+                      <option value="global">Überall</option>
+                    </select>
+                  </label>
+                </div>
+                {bannerEnabled && bannerText.trim() && <div className={`banner banner-${bannerType}`}>{bannerText}</div>}
+                <button className="btn small primary" disabled={busy} onClick={() => void saveBanner()}>Banner speichern</button>
+              </div>
+            </>
+          )}
+
+          {tab === 'users' && (
+            <div className="settings-card">
+              <div className="inline-form">
+                <input value={userSearch} onChange={(e) => setUserSearch(e.target.value)} placeholder="Nutzer nach Name oder ID suchen…" />
+              </div>
+              <div className="card-scroll">
+                {filteredUsers.length === 0 && <div className="muted small">Keine Nutzer gefunden.</div>}
+                {filteredUsers.map((u) => {
+                  const id = String(u.id || '');
+                  const username = String(u.username || '');
+                  const mainNumber = String(u.main_number || '');
+                  const disabled = !!u.is_disabled;
+                  const self = id === snapshot.user.id;
+                  return (
+                    <div key={id || username} className="admin-row">
+                      <div>
+                        <strong>{username}</strong> {!!u.is_admin && <span className="badge">Admin</span>} {disabled && <span className="badge badge-danger">Eingefroren</span>} {self && <span className="badge badge-ok">Du</span>}
+                        <div className="muted small">ID: {mainNumber} • {u.created_at ? formatDateTime(Date.parse(String(u.created_at))) : ''}</div>
+                      </div>
+                      <button className="btn small secondary" disabled={self} onClick={() => void toggleFreeze(id, disabled, username)}>{disabled ? 'Freigeben' : 'Einfrieren'}</button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {tab === 'tickets' && (
+            <div className="card-scroll">
+              {tickets.length === 0 && <div className="muted small">Keine Support-Tickets.</div>}
+              {tickets.map((t) => {
+                const status = (t.status || t.ticket_status || 'open') as 'open' | 'in_progress' | 'resolved';
+                return (
+                  <div key={t.id} className="ticket-row">
+                    <div className="row-between">
+                      <strong>{t.subject || 'Ticket'}</strong>
+                      <span className={`badge ${status === 'resolved' ? 'badge-ok' : status === 'in_progress' ? 'badge-warn' : ''}`}>{ticketStatusLabel(status)}</span>
+                    </div>
+                    <div className="muted small">Nutzer: {t.user_number || '–'} • {t.category || ''} • {t.created_at ? formatDateTime(Date.parse(t.created_at)) : ''}</div>
+                    {t.message && <div className="ticket-message">{t.message}</div>}
+                    <div className="row-gap wrap">
+                      <select value={status} onChange={(e) => void updateTicket(t, e.target.value as 'open' | 'in_progress' | 'resolved', false, false)}>
+                        <option value="open">Offen</option>
+                        <option value="in_progress">In Bearbeitung</option>
+                        <option value="resolved">Gelöst</option>
+                      </select>
+                      <input value={replyDrafts[t.id] || ''} onChange={(e) => setReplyDrafts((d) => ({ ...d, [t.id]: e.target.value }))} placeholder="reply_message (nur Push, keine Nachricht)" />
+                      <button className="btn small secondary" onClick={() => void updateTicket(t, status, true, false)}>Antwort-Push senden</button>
+                      <button className="btn small primary" onClick={() => void updateTicket(t, status, false, true)}>Chat öffnen</button>
+                      <button className="btn small secondary" onClick={() => { void updateTicket(t, 'in_progress', true, true); }}>Antworten (E2EE-Chat)</button>
+                    </div>
+                    <p className="muted small">Antworten erfolgen als normale E2EE-Direktnachricht aus deinem Admin-Konto an die Nutzernummer – niemals an das Systemkonto 11111111.</p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </Modal>
+  );
+}

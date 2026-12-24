@@ -1,0 +1,61 @@
+appId: de.arien-dev.squall
+productName: SQUALL
+executableName: squall
+copyright: Copyright © 2026 SQUALL
+asar: true
+compression: normal
+artifactName: "SQUALL-${version}-x86_64.${ext}"
+npmRebuild: false
+nodeGypRebuild: false
+buildDependenciesFromSource: false
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+  - "!**/*.map"
+  - "!**/.env*"
+  - "!tests/**"
+  - "!src/**"
+extraResources:
+  - from: build/icons
+    to: icons
+    filter:
+      - "*.png"
+  - from: build/icon.png
+    to: icon.png
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: false
+toolsets:
+  appimage: "1.0.3"
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  category: Network
+  icon: build/icons
+  syncDesktopName: true
+  executableName: squall
+  mimeTypes:
+    - x-scheme-handler/squall
+  protocols:
+    - name: SQUALL
+      schemes:
+        - squall
+  desktop:
+    entry:
+      Name: SQUALL
+      Comment: Ende-zu-Ende-verschlüsselter Messenger ohne E-Mail oder Telefonnummer
+      Categories: Network;InstantMessaging;
+      Keywords: chat;messenger;squall;verschlüsselt;
+      Terminal: "false"
+      Type: Application
+      StartupWMClass: de.arien-dev.squall
+      MimeType: x-scheme-handler/squall;
