@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { webcrypto } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createECDH, createHash, hkdfSync, webcrypto } from 'node:crypto';
 import {
   buildEnvelopeAad,
   computeSenderKeyId,
@@ -45,6 +45,17 @@ import {
   utf8Encode,
   VOICE_MASK_FILTERS
 } from '../../src/shared/cryptoUtils';
+
+function rawPublicPoint(pubKeyB64: string): Buffer {
+  const jwk = JSON.parse(utf8Decode(base64ToBytes(pubKeyB64))) as { x: string; y: string };
+  return Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, 'base64url'), Buffer.from(jwk.y, 'base64url')]);
+}
+
+function nodeSharedSecret(privateJwk: { d?: string }, peerPublicB64: string): Buffer {
+  const ecdh = createECDH('prime256v1');
+  ecdh.setPrivateKey(Buffer.from(String(privateJwk.d || ''), 'base64url'));
+  return ecdh.computeSecret(rawPublicPoint(peerPublicB64));
+}
 
 describe('E2EE Krypto (Web-kompatibel)', () => {
   it('erzeugt P-256 Schlüssel und verschlüsselt den Private Key mit Argon2id inkl. KDF-Kennzeichnung', async () => {
@@ -155,50 +166,110 @@ describe('E2EE Krypto (Web-kompatibel)', () => {
     expect(envelope.ciphertextB64).not.toContain('Hallo');
   });
 
-  it('v2-Envelope: ephemeres ECDH, HKDF, AES-256-GCM, AAD, 512-Byte-Buckets und Manipulationsschutz', async () => {
+  it('v2-Envelope: ephemeres ECDH, HKDF, AES-256-GCM, AAD, 512-Byte-Buckets, Server- und Android-Kompatibilität', async () => {
     const recipient = await generateEcdhKeyPair();
     const sender = await generateEcdhKeyPair();
     const recipientPub = await exportPublicKeyB64(recipient.publicKey);
     const senderPub = await exportPublicKeyB64(sender.publicKey);
     const senderKeyId = await computeSenderKeyId(senderPub);
-    expect(senderKeyId).toMatch(/^[0-9a-f]{32}$/);
+    expect(senderKeyId).toMatch(/^[0-9a-f]{16}$/);
 
     const text = 'Geheime Nachricht v2 – äöü ß';
-    const envStr = await encryptPayloadV2(text, { recipientPublicKeyB64: recipientPub, senderKeyId, epoch: 7 });
+    const envStr = await encryptPayloadV2(text, {
+      senderPrivateKey: sender.privateKey,
+      recipientPublicKeyB64: recipientPub,
+      senderKeyId,
+      epoch: 7
+    });
     const env = JSON.parse(envStr);
+    expect(Object.keys(env).sort()).toEqual(['ciphertextB64', 'ephemeral_key', 'epoch', 'ivB64', 'sender_key_id', 'v']);
     expect(env.v).toBe(2);
     expect(env.sender_key_id).toBe(senderKeyId);
     expect(env.epoch).toBe(7);
-    expect(typeof env.ephemeral_key).toBe('string');
-    expect(env.ephemeral_key).not.toBe(senderPub);
-    expect(env.aad).toBe(buildEnvelopeAad(senderKeyId, 7));
-    expect(base64ToBytes(env.iv).length).toBe(12);
-    expect((base64ToBytes(env.ciphertext).length - 16) % MESSAGE_PADDING_BUCKET).toBe(0);
+    expect(env.ephemeral_key).toMatch(/^[A-Za-z0-9_-]{87}$/);
+    const ephRaw = Buffer.from(env.ephemeral_key, 'base64url');
+    expect(ephRaw.length).toBe(65);
+    expect(ephRaw[0]).toBe(4);
+    expect(env.ephemeral_key.length).toBeLessThanOrEqual(512);
+    expect(env.sender_key_id.length).toBeLessThanOrEqual(128);
+    expect(base64ToBytes(env.ivB64).length).toBe(12);
+    expect((base64ToBytes(env.ciphertextB64).length - 16) % MESSAGE_PADDING_BUCKET).toBe(0);
     expect(envStr).not.toContain(text);
+    expect(buildEnvelopeAad(senderKeyId, env.ivB64)).toBe(`squall-v2|${senderKeyId}|${env.ivB64}`);
 
-    expect(await decryptPayloadV2(envStr, { recipientPrivateKey: recipient.privateKey, expectedSenderKeyId: senderKeyId })).toBe(text);
-    expect(await decryptPayloadCompat(envStr, { recipientPrivateKey: recipient.privateKey, expectedSenderKeyId: senderKeyId })).toBe(text);
+    const decOpts = { recipientPrivateKey: recipient.privateKey, senderPublicKeyB64: senderPub, expectedSenderKeyId: senderKeyId };
+    expect(await decryptPayloadV2(envStr, decOpts)).toBe(text);
+    expect(await decryptPayloadCompat(envStr, decOpts)).toBe(text);
 
-    // falsche Sender-Key-ID / falscher Empfängerschlüssel / manipulierte AAD
-    await expect(
-      decryptPayloadV2(envStr, { recipientPrivateKey: recipient.privateKey, expectedSenderKeyId: '00000000000000000000000000000000' })
-    ).rejects.toThrow();
-    await expect(decryptPayloadV2(envStr, { recipientPrivateKey: sender.privateKey })).rejects.toThrow();
-    await expect(
-      decryptPayloadV2(JSON.stringify({ ...env, aad: 'squall-e2ee-v2|sender_key_id=x|epoch=7' }), {
-        recipientPrivateKey: recipient.privateKey
-      })
-    ).rejects.toThrow();
-    await expect(
-      decryptPayloadV2(JSON.stringify({ ...env, epoch: 8, aad: buildEnvelopeAad(senderKeyId, 8) }), {
-        recipientPrivateKey: recipient.privateKey
-      })
-    ).rejects.toThrow();
+    // Der Server speichert ivB64/ciphertextB64 samt v2-Feldern und entfernt aad.
+    const serverStored = JSON.stringify({
+      v: env.v,
+      ivB64: env.ivB64,
+      ciphertextB64: env.ciphertextB64,
+      ephemeral_key: env.ephemeral_key,
+      sender_key_id: env.sender_key_id,
+      epoch: env.epoch
+    });
+    expect(await decryptPayloadV2(serverStored, decOpts)).toBe(text);
+
+    // Referenzprüfung mit Node-OpenSSL-Primitiven (entspricht dem Android-v2-Format).
+    const recipientJwk = await exportPrivateJwk(recipient.privateKey);
+    const refAuthBits = nodeSharedSecret(recipientJwk, senderPub);
+    const refEph = createECDH('prime256v1');
+    refEph.setPrivateKey(Buffer.from(String(recipientJwk.d || ''), 'base64url'));
+    const refIkm = Buffer.concat([refEph.computeSecret(ephRaw), refAuthBits]);
+    const refIv = Buffer.from(base64ToBytes(env.ivB64));
+    const refKey = Buffer.from(hkdfSync('sha256', refIkm, refIv, Buffer.from(`squall-v2|${env.sender_key_id}|v2`), 32) as ArrayBuffer);
+    const refCt = Buffer.from(base64ToBytes(env.ciphertextB64));
+    const refDecipher = createDecipheriv('aes-256-gcm', refKey, refIv);
+    refDecipher.setAAD(Buffer.from(`squall-v2|${env.sender_key_id}|${env.ivB64}`));
+    refDecipher.setAuthTag(refCt.subarray(refCt.length - 16));
+    const refPlain = Buffer.concat([refDecipher.update(refCt.subarray(0, refCt.length - 16)), refDecipher.final()]).toString('utf8');
+    expect(unpadMessagePayload(refPlain)).toBe(text);
+
+    const senderJwk = await exportPrivateJwk(sender.privateKey);
+    const refSender = createECDH('prime256v1');
+    refSender.setPrivateKey(Buffer.from(String(senderJwk.d || ''), 'base64url'));
+    const refEphemeral = createECDH('prime256v1');
+    const refEphemeralPub = refEphemeral.generateKeys();
+    expect(refEphemeralPub.length).toBe(65);
+    const refIkm2 = Buffer.concat([refEphemeral.computeSecret(rawPublicPoint(recipientPub)), refSender.computeSecret(rawPublicPoint(recipientPub))]);
+    const refIv2 = webcrypto.getRandomValues(new Uint8Array(12));
+    const refIv2B64 = bytesToBase64(refIv2);
+    const refSenderKeyId = createHash('sha256').update(senderPub, 'utf8').digest('hex').slice(0, 16);
+    expect(refSenderKeyId).toBe(senderKeyId);
+    const refKey2 = Buffer.from(hkdfSync('sha256', refIkm2, Buffer.from(refIv2), Buffer.from(`squall-v2|${refSenderKeyId}|v2`), 32) as ArrayBuffer);
+    const refCipher = createCipheriv('aes-256-gcm', refKey2, Buffer.from(refIv2));
+    refCipher.setAAD(Buffer.from(`squall-v2|${refSenderKeyId}|${refIv2B64}`));
+    const refPadded = padMessagePayloadBuckets('Von Android v2', MESSAGE_PADDING_BUCKET);
+    const refCt2 = Buffer.concat([refCipher.update(Buffer.from(refPadded, 'utf8')), refCipher.final()]);
+    const androidEnv = JSON.stringify({
+      v: 2,
+      ivB64: refIv2B64,
+      ciphertextB64: Buffer.concat([refCt2, refCipher.getAuthTag()]).toString('base64'),
+      ephemeral_key: refEphemeralPub.toString('base64url'),
+      sender_key_id: refSenderKeyId,
+      epoch: 0
+    });
+    expect(await decryptPayloadV2(androidEnv, decOpts)).toBe('Von Android v2');
+
+    // Falsche Sender-Key-ID, falscher Absender-/Empfängerschlüssel, manipulierte Daten
+    await expect(decryptPayloadV2(envStr, { ...decOpts, expectedSenderKeyId: '0000000000000000' })).rejects.toThrow();
+    const other = await generateEcdhKeyPair();
+    const otherPub = await exportPublicKeyB64(other.publicKey);
+    await expect(decryptPayloadV2(envStr, { ...decOpts, senderPublicKeyB64: otherPub })).rejects.toThrow();
+    await expect(decryptPayloadV2(envStr, { ...decOpts, recipientPrivateKey: other.privateKey })).rejects.toThrow();
+    await expect(decryptPayloadV2(JSON.stringify({ ...env, aad: 'falsch' }), decOpts)).rejects.toThrow();
+    const tamperedCt = Buffer.from(base64ToBytes(env.ciphertextB64));
+    tamperedCt[0] ^= 0xff;
+    await expect(decryptPayloadV2(JSON.stringify({ ...env, ciphertextB64: tamperedCt.toString('base64') }), decOpts)).rejects.toThrow();
 
     // Zwei Nachrichten nutzen unterschiedliche ephemere Schlüssel
-    const env2 = JSON.parse(await encryptPayloadV2(text, { recipientPublicKeyB64: recipientPub, senderKeyId, epoch: 7 }));
+    const env2 = JSON.parse(
+      await encryptPayloadV2(text, { senderPrivateKey: sender.privateKey, recipientPublicKeyB64: recipientPub, senderKeyId, epoch: 7 })
+    );
     expect(env2.ephemeral_key).not.toBe(env.ephemeral_key);
-    expect(env2.ciphertext).not.toBe(env.ciphertext);
+    expect(env2.ciphertextB64).not.toBe(env.ciphertextB64);
   });
 
   it('Padding: Legacy 2048/1024 bleibt, v2 immer 512-Byte-Buckets', () => {

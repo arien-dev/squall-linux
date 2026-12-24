@@ -68,6 +68,7 @@ import type {
   VaultData
 } from '../shared/types';
 import { validateHttpUrl as validateHttp } from './media/imageProxy';
+import { isEncryptedSupportTicket } from './supportTickets';
 
 export interface SessionHost {
   emitMain: (event: MainEvent) => void;
@@ -1382,6 +1383,7 @@ export class SquallSession {
     if (!contact.pubKeyB64) throw new Error('Kein Schlüssel für diesen Kontakt vorhanden.');
     const senderKeyId = await computeSenderKeyId(this.vaultData.publicKeyB64);
     return encryptPayloadV2(text, {
+      senderPrivateKey: this.privateKey,
       recipientPublicKeyB64: contact.pubKeyB64,
       senderKeyId,
       epoch: this.currentKeyEpoch()
@@ -1420,7 +1422,11 @@ export class SquallSession {
         throw new Error('Eigene v2-Nachricht nicht lokal entschlüsselbar.');
       }
       const expectedSenderKeyId = await computeSenderKeyId(contact.pubKeyB64);
-      return decryptPayloadCompat(payload, { recipientPrivateKey: this.privateKey, expectedSenderKeyId });
+      return decryptPayloadCompat(payload, {
+        recipientPrivateKey: this.privateKey,
+        senderPublicKeyB64: contact.pubKeyB64,
+        expectedSenderKeyId
+      });
     }
     const shared = await this.sharedKeyForContact(contact);
     return decryptPayloadCompat(payload, { legacySharedKey: shared });
@@ -3220,7 +3226,7 @@ export class SquallSession {
   }
 
   async createSupportTicket(input: { subject: string; category: string; message: string }): Promise<{ ok: boolean; ticket?: SupportTicket; error?: string }> {
-    if (this.phase !== 'unlocked' || !this.vaultData) return { ok: false, error: 'Vault ist gesperrt.' };
+    if (this.phase !== 'unlocked' || !this.vaultData || !this.privateKey) return { ok: false, error: 'Vault ist gesperrt.' };
     if (!input.subject.trim() || !input.message.trim()) return { ok: false, error: 'Betreff und Nachricht sind erforderlich.' };
     if (input.subject.length > 120) return { ok: false, error: 'Betreff darf maximal 120 Zeichen lang sein.' };
     if (input.message.length > 5000) return { ok: false, error: 'Die Nachricht darf maximal 5000 Zeichen lang sein.' };
@@ -3246,6 +3252,7 @@ export class SquallSession {
         });
         const senderKeyId = await computeSenderKeyId(this.vaultData.publicKeyB64);
         encryptedPayload = await encryptPayloadV2(payload, {
+          senderPrivateKey: this.privateKey,
           recipientPublicKeyB64: support.publicKey,
           senderKeyId,
           epoch: this.currentKeyEpoch()
@@ -3285,7 +3292,7 @@ export class SquallSession {
       const local = this.vaultData.localSupportTickets || {};
       const tickets = (Array.isArray(rows) ? rows : []).map((row) => {
         const copy: SupportTicket = { ...row };
-        const encrypted = !!(copy.encrypted_payload || copy.encrypted);
+        const encrypted = isEncryptedSupportTicket(copy);
         const cached = local[String(copy.id || copy.ticket_ref || '')] || (copy.ticket_ref ? local[String(copy.ticket_ref)] : undefined);
         copy.encrypted = encrypted || !!cached;
         copy.ticket_ref = copy.ticket_ref || copy.id;
@@ -3296,6 +3303,8 @@ export class SquallSession {
         }
         delete (copy as unknown as Record<string, unknown>).user_number;
         delete (copy as unknown as Record<string, unknown>).user_id;
+        delete copy.ciphertext;
+        delete copy.iv;
         return copy;
       });
       return { ok: true, tickets };
@@ -3370,7 +3379,7 @@ export class SquallSession {
     const res = await this.adminRequest<SupportTicket[]>('/api/admin/support/tickets');
     const data = (Array.isArray(res.data) ? res.data : []).map((row) => {
       const copy: SupportTicket = { ...row };
-      const encrypted = !!(copy.encrypted_payload || copy.encrypted);
+      const encrypted = isEncryptedSupportTicket(copy);
       copy.encrypted = encrypted;
       copy.ticket_ref = copy.ticket_ref || copy.id;
       if (encrypted) {
@@ -3379,6 +3388,8 @@ export class SquallSession {
       }
       delete (copy as unknown as Record<string, unknown>).user_number;
       delete (copy as unknown as Record<string, unknown>).user_id;
+      delete copy.ciphertext;
+      delete copy.iv;
       return copy;
     });
     return { ok: res.ok, data, error: res.error };

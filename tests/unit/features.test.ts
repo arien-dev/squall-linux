@@ -11,6 +11,7 @@ import {
 import { sanitizeIceConfig } from '../../src/main/calls/ice';
 import { buildWsTicketUrl, resolveBaseUrl, resolveTokenExpiry, TOKEN_TTL_MS, tokenExpiryFromJwt } from '../../src/main/api/client';
 import { PrefsAndSafetyStore, stripLegacyPasskeyFields } from '../../src/main/vault/safety';
+import { isEncryptedSupportTicket } from '../../src/main/supportTickets';
 import {
   buildEventSummaryText,
   buildLocationSummaryText,
@@ -177,6 +178,16 @@ describe('Passkey-Altlasten', () => {
     expect(JSON.parse(safetyRaw).deadman.mode).toBe('off');
     expect(JSON.parse(prefsRaw).savedIdentifier).toBe('alex');
     expect(store.purgeLegacyPasskeyData()).toBe(false);
+  });
+});
+
+describe('Support-Tickets', () => {
+  it('erkennt verschlüsselte Serverzeilen an ciphertext/iv', () => {
+    expect(isEncryptedSupportTicket({ id: 't1', ciphertext: 'abc', iv: 'AAAAAAAAAAAAAAAA' })).toBe(true);
+    expect(isEncryptedSupportTicket({ encrypted: true })).toBe(true);
+    expect(isEncryptedSupportTicket({ encrypted_payload: '{}' })).toBe(true);
+    expect(isEncryptedSupportTicket({ subject: 'Hallo', message: 'Klartext' })).toBe(false);
+    expect(isEncryptedSupportTicket(null)).toBe(false);
   });
 });
 

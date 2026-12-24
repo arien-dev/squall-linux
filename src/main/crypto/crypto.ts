@@ -53,7 +53,6 @@ export const LEGACY_PBKDF2_ITERATIONS = 100000;
 const PRIVATE_KEY_V2_AAD = 'squall-private-key-v2';
 
 export const ENVELOPE_V2_VERSION = 2;
-export const ENVELOPE_V2_HKDF_SALT = 'squall-e2ee-v2-hkdf-salt';
 
 export function randomBytesBuf(length: number): Uint8Array {
   return new Uint8Array(randomBytes(length));
@@ -301,30 +300,91 @@ export async function decryptPayload(payloadJsonOrObj: string | { ivB64?: string
 }
 
 // ---------------------------------------------------------------------------
-// v2-Envelope: ephemeres ECDH P-256 pro Nachricht, HKDF-SHA-256, AES-256-GCM, AAD
+// v2-Envelope (kompatibel zum Android-Referenzclient):
+// ephemeres ECDH P-256 + statisches ECDH-Secret, HKDF-SHA-256, AES-256-GCM, AAD.
+// Der Server speichert ivB64/ciphertextB64 sowie v, ephemeral_key,
+// sender_key_id und epoch; aad wird nicht gespeichert, sondern neu berechnet.
 // ---------------------------------------------------------------------------
 
-export function buildEnvelopeAad(senderKeyId: string, epoch: number): string {
-  return `squall-e2ee-v2|sender_key_id=${senderKeyId}|epoch=${epoch}`;
+export function buildEnvelopeAad(senderKeyId: string, ivB64: string): string {
+  return `squall-v2|${senderKeyId}|${ivB64}`;
 }
 
-/** Stabile Schlüsselkennung (erste 16 Bytes SHA-256, hex) für sender_key_id. */
+/** Stabile Schlüsselkennung (erste 8 Bytes SHA-256 als 16 Hex-Zeichen) für sender_key_id. */
 export async function computeSenderKeyId(pubKeyB64: string): Promise<string> {
   const digest = await subtle.digest('SHA-256', utf8Encode(String(pubKeyB64 || '')) as unknown as BufferSource);
   return Array.from(new Uint8Array(digest))
-    .slice(0, 16)
+    .slice(0, 8)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 }
 
-async function deriveV2MessageKey(sharedSecret: Uint8Array, senderKeyId: string, epoch: number): Promise<CryptoKey> {
-  const ikm = await subtle.importKey('raw', sharedSecret as BufferSource, { name: 'HKDF' }, false, ['deriveKey']);
+function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(value: string): Uint8Array {
+  const clean = String(value || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+  if (!clean || clean.length % 4 === 1) throw new Error('Ungültiger ephemerer Schlüssel.');
+  const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+  try {
+    return base64ToBytes(padded);
+  } catch {
+    throw new Error('Ungültiger ephemerer Schlüssel.');
+  }
+}
+
+/** Ephemeren P-256-Public-Key als roher 65-Byte-Punkt (0x04 || x || y) in Base64url. */
+async function exportRawPointB64Url(publicKey: CryptoKey): Promise<string> {
+  const jwk = (await subtle.exportKey('jwk', publicKey)) as JsonWebKey;
+  if (!jwk.x || !jwk.y) throw new Error('Öffentlicher Schlüssel ungültig.');
+  const x = base64UrlToBytes(jwk.x);
+  const y = base64UrlToBytes(jwk.y);
+  if (x.length !== 32 || y.length !== 32) throw new Error('Öffentlicher Schlüssel ungültig.');
+  const raw = new Uint8Array(65);
+  raw[0] = 0x04;
+  raw.set(x, 1);
+  raw.set(y, 33);
+  return bytesToBase64Url(raw);
+}
+
+async function importRawPointB64Url(value: string): Promise<CryptoKey> {
+  const raw = base64UrlToBytes(value);
+  if (raw.length !== 65 || raw[0] !== 0x04) throw new Error('Ungültiger ephemerer Schlüssel.');
+  const x = bytesToBase64Url(raw.subarray(1, 33));
+  const y = bytesToBase64Url(raw.subarray(33, 65));
+  try {
+    return await subtle.importKey(
+      'jwk',
+      { kty: 'EC', crv: 'P-256', x, y },
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      []
+    ) as CryptoKey;
+  } catch {
+    throw new Error('Ungültiger ephemerer Schlüssel.');
+  }
+}
+
+async function deriveSharedSecretBytes(privateKey: CryptoKey, publicKey: CryptoKey): Promise<Uint8Array> {
+  return new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: publicKey }, privateKey, 256));
+}
+
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+async function deriveV2MessageKey(ikmBytes: Uint8Array, iv: Uint8Array, senderKeyId: string): Promise<CryptoKey> {
+  const ikm = await subtle.importKey('raw', ikmBytes as BufferSource, { name: 'HKDF' }, false, ['deriveKey']);
   return subtle.deriveKey(
     {
       name: 'HKDF',
       hash: 'SHA-256',
-      salt: utf8Encode(ENVELOPE_V2_HKDF_SALT) as BufferSource,
-      info: utf8Encode(`squall-e2ee-v2|${senderKeyId}|epoch=${epoch}`) as BufferSource
+      salt: iv as BufferSource,
+      info: utf8Encode(`squall-v2|${senderKeyId}|v2`) as BufferSource
     },
     ikm,
     { name: 'AES-GCM', length: 256 },
@@ -334,47 +394,58 @@ async function deriveV2MessageKey(sharedSecret: Uint8Array, senderKeyId: string,
 }
 
 export interface EncryptEnvelopeV2Options {
+  senderPrivateKey: CryptoKey;
   recipientPublicKeyB64: string;
   senderKeyId: string;
   epoch: number;
 }
 
 export async function encryptPayloadV2(text: string, opts: EncryptEnvelopeV2Options): Promise<string> {
+  if (!opts.senderPrivateKey) throw new Error('Kein Verschlüsselungsschlüssel vorhanden.');
   const epoch = Number.isFinite(opts.epoch) ? Math.trunc(opts.epoch) : 1;
   const senderKeyId = String(opts.senderKeyId || '');
   if (!senderKeyId) throw new Error('Sender-Key-ID fehlt.');
   const recipientPublicKey = await importPublicKeyB64(opts.recipientPublicKeyB64);
-  const ephemeral = await generateEcdhKeyPair();
-  const shared = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: recipientPublicKey }, ephemeral.privateKey, 256));
+  const authBits = await deriveSharedSecretBytes(opts.senderPrivateKey, recipientPublicKey);
   try {
-    const aesKey = await deriveV2MessageKey(shared, senderKeyId, epoch);
-    const padded = padMessagePayloadBuckets(text, MESSAGE_PADDING_BUCKET);
-    const iv = randomBytesBuf(12);
-    const aad = buildEnvelopeAad(senderKeyId, epoch);
-    const ciphertext = new Uint8Array(
-      await subtle.encrypt(
-        { name: 'AES-GCM', iv: iv as BufferSource, additionalData: utf8Encode(aad) as BufferSource },
-        aesKey,
-        utf8Encode(padded) as unknown as BufferSource
-      )
-    );
-    const ephemeralKey = await exportPublicKeyB64(ephemeral.publicKey);
-    return JSON.stringify({
-      v: ENVELOPE_V2_VERSION,
-      ephemeral_key: ephemeralKey,
-      sender_key_id: senderKeyId,
-      epoch,
-      aad,
-      iv: bytesToBase64(iv),
-      ciphertext: bytesToBase64(ciphertext)
-    });
+    const ephemeral = await generateEcdhKeyPair();
+    const ephemeralBits = await deriveSharedSecretBytes(ephemeral.privateKey, recipientPublicKey);
+    const ikm = concatBytes(ephemeralBits, authBits);
+    wipeBytes(ephemeralBits);
+    try {
+      const iv = randomBytesBuf(12);
+      const ivB64 = bytesToBase64(iv);
+      const aesKey = await deriveV2MessageKey(ikm, iv, senderKeyId);
+      const padded = padMessagePayloadBuckets(text, MESSAGE_PADDING_BUCKET);
+      const aad = buildEnvelopeAad(senderKeyId, ivB64);
+      const ciphertext = new Uint8Array(
+        await subtle.encrypt(
+          { name: 'AES-GCM', iv: iv as BufferSource, additionalData: utf8Encode(aad) as BufferSource },
+          aesKey,
+          utf8Encode(padded) as unknown as BufferSource
+        )
+      );
+      const ephemeralKey = await exportRawPointB64Url(ephemeral.publicKey);
+      // Der Server validiert ivB64/ciphertextB64 und übernimmt die v2-Felder.
+      return JSON.stringify({
+        v: ENVELOPE_V2_VERSION,
+        ephemeral_key: ephemeralKey,
+        sender_key_id: senderKeyId,
+        epoch,
+        ivB64,
+        ciphertextB64: bytesToBase64(ciphertext)
+      });
+    } finally {
+      wipeBytes(ikm);
+    }
   } finally {
-    wipeBytes(shared);
+    wipeBytes(authBits);
   }
 }
 
 export interface DecryptEnvelopeV2Options {
   recipientPrivateKey: CryptoKey;
+  senderPublicKeyB64: string;
   expectedSenderKeyId?: string;
 }
 
@@ -383,6 +454,7 @@ export async function decryptPayloadV2(
   opts: DecryptEnvelopeV2Options
 ): Promise<string> {
   if (!opts.recipientPrivateKey) throw new Error('Kein Entschlüsselungsschlüssel vorhanden.');
+  if (!opts.senderPublicKeyB64) throw new Error('Kein Absenderschlüssel vorhanden.');
   let env: Record<string, unknown>;
   if (typeof payloadJsonOrObj === 'string') {
     try {
@@ -397,21 +469,27 @@ export async function decryptPayloadV2(
   if (typeof env.ephemeral_key !== 'string' || !env.ephemeral_key) throw new Error('Ephemerer Schlüssel fehlt.');
   if (typeof env.sender_key_id !== 'string' || !env.sender_key_id) throw new Error('Sender-Key-ID fehlt.');
   if (typeof env.epoch !== 'number' || !Number.isFinite(env.epoch)) throw new Error('Epoch fehlt.');
-  if (typeof env.iv !== 'string' || typeof env.ciphertext !== 'string') throw new Error('Verschlüsselte Nutzlast ist unvollständig.');
-  const epoch = Math.trunc(env.epoch);
+  if (typeof env.ivB64 !== 'string' || typeof env.ciphertextB64 !== 'string') {
+    throw new Error('Verschlüsselte Nutzlast ist unvollständig.');
+  }
   if (opts.expectedSenderKeyId && env.sender_key_id !== opts.expectedSenderKeyId) {
     throw new Error('Absender-Schlüssel-ID stimmt nicht überein.');
   }
-  const expectedAad = buildEnvelopeAad(env.sender_key_id, epoch);
+  const expectedAad = buildEnvelopeAad(env.sender_key_id, env.ivB64);
   if (typeof env.aad === 'string' && env.aad !== expectedAad) {
     throw new Error('AAD stimmt nicht überein.');
   }
-  const ephemeralPublic = await importPublicKeyB64(env.ephemeral_key);
-  const shared = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: ephemeralPublic }, opts.recipientPrivateKey, 256));
+  const iv = base64ToBytes(env.ivB64);
+  const ciphertext = base64ToBytes(env.ciphertextB64);
+  const senderPublic = await importPublicKeyB64(opts.senderPublicKeyB64);
+  const ephemeralPublic = await importRawPointB64Url(env.ephemeral_key);
+  const ephemeralBits = await deriveSharedSecretBytes(opts.recipientPrivateKey, ephemeralPublic);
+  const authBits = await deriveSharedSecretBytes(opts.recipientPrivateKey, senderPublic);
+  const ikm = concatBytes(ephemeralBits, authBits);
+  wipeBytes(ephemeralBits);
+  wipeBytes(authBits);
   try {
-    const aesKey = await deriveV2MessageKey(shared, env.sender_key_id, epoch);
-    const iv = base64ToBytes(env.iv);
-    const ciphertext = base64ToBytes(env.ciphertext);
+    const aesKey = await deriveV2MessageKey(ikm, iv, env.sender_key_id);
     let decrypted: ArrayBuffer;
     try {
       decrypted = await subtle.decrypt(
@@ -424,13 +502,14 @@ export async function decryptPayloadV2(
     }
     return unpadMessagePayload(utf8Decode(new Uint8Array(decrypted)));
   } finally {
-    wipeBytes(shared);
+    wipeBytes(ikm);
   }
 }
 
 export interface DecryptCompatOptions {
   legacySharedKey?: CryptoKey | null;
   recipientPrivateKey?: CryptoKey | null;
+  senderPublicKeyB64?: string;
   expectedSenderKeyId?: string;
 }
 
@@ -448,9 +527,10 @@ export async function decryptPayloadCompat(
     }
   }
   if (obj && typeof obj === 'object' && Number((obj as { v?: unknown }).v) === ENVELOPE_V2_VERSION) {
-    if (!opts.recipientPrivateKey) throw new Error('Kein Entschlüsselungsschlüssel vorhanden.');
+    if (!opts.recipientPrivateKey || !opts.senderPublicKeyB64) throw new Error('Kein Entschlüsselungsschlüssel vorhanden.');
     return decryptPayloadV2(obj as Record<string, unknown>, {
       recipientPrivateKey: opts.recipientPrivateKey,
+      senderPublicKeyB64: opts.senderPublicKeyB64,
       expectedSenderKeyId: opts.expectedSenderKeyId
     });
   }

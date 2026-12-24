@@ -268,6 +268,8 @@ export interface SupportTicket {
   ticket_status?: string;
   encrypted?: boolean;
   encrypted_payload?: string | null;
+  ciphertext?: string | null;
+  iv?: string | null;
   created_at?: string;
   updated_at?: string;
 }
