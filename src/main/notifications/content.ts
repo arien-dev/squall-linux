@@ -1,12 +1,7 @@
 export interface MessageNotificationInput {
   chatType: 'direct' | 'group' | 'support';
   chatKey: string;
-  titleName: string;
-  groupName?: string;
-  senderKnown: boolean;
   messageId: string;
-  previewText?: string;
-  previewEnabled: boolean;
   unlocked: boolean;
   muted: boolean;
   chatVisibleFocused: boolean;
@@ -48,6 +43,11 @@ export function normalizePreviewText(text: string, maxLength = 140): string {
   return clean.slice(0, maxLength - 1) + '…';
 }
 
+/**
+ * Datensparsame Benachrichtigung: niemals Absendername, Nummer, Gruppenname
+ * oder Nachrichtentext auf Sperrbildschirm/Desktop. Inhalte erscheinen erst
+ * nach dem Öffnen in der App (dort entschlüsselt).
+ */
 export function buildMessageNotification(input: MessageNotificationInput): NotificationContent {
   const noNotify: NotificationContent = { suppress: true, title: 'SQUALL', body: '', silent: true, urgency: 'normal' };
   if (!input.unlocked) return noNotify;
@@ -55,36 +55,21 @@ export function buildMessageNotification(input: MessageNotificationInput): Notif
   if (input.chatVisibleFocused) return noNotify;
   if (input.dedupe && input.dedupe.shouldSuppress(input.messageId, input.nowMs)) return noNotify;
   if (input.chatType === 'support') {
-    return { suppress: false, title: 'SQUALL Support', body: 'Support-Aktualisierung', silent: false, urgency: 'normal' };
+    return { suppress: false, title: 'SQUALL', body: 'Neue Support-Aktualisierung', silent: false, urgency: 'normal' };
   }
-  if (input.chatType === 'group') {
-    const groupName = input.groupName || 'Gruppe';
-    let body = `Neue Nachricht in ${groupName}`;
-    if (input.previewEnabled && input.unlocked && input.senderKnown && input.previewText) {
-      const preview = normalizePreviewText(input.previewText);
-      if (preview) body = preview;
-    }
-    return { suppress: false, title: groupName, body, silent: false, urgency: 'normal' };
-  }
-  let body = 'Neue Nachricht';
-  if (input.previewEnabled && input.unlocked && input.previewText) {
-    const preview = normalizePreviewText(input.previewText);
-    if (preview) body = preview;
-  }
-  return { suppress: false, title: input.titleName || 'SQUALL', body, silent: false, urgency: 'normal' };
+  return { suppress: false, title: 'SQUALL', body: 'Neue Nachricht', silent: false, urgency: 'normal' };
 }
 
-export function buildCallNotification(name?: string): {
+export function buildCallNotification(_name?: string): {
   title: string;
   body: string;
   silent: boolean;
   urgency: 'critical';
   timeoutType: 'default';
 } {
-  const cleanName = String(name || '').trim().slice(0, 80);
   return {
     title: 'SQUALL Anruf',
-    body: cleanName ? `Eingehender Anruf von ${cleanName}` : 'Eingehender Anruf',
+    body: 'Eingehender Anruf',
     silent: true,
     urgency: 'critical',
     timeoutType: 'default'

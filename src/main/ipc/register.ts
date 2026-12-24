@@ -57,6 +57,7 @@ export function registerIpc(session: SquallSession, deps: IpcDeps): void {
   handle('vault:setDeadman', ({ mode }) => session.setDeadman(mode));
   handle('settings:update', ({ patch }) => session.updateSettings(patch));
   handle('profile:update', ({ patch }) => session.updateProfile(patch));
+  handle('profile:uploadAvatar', ({ bytes, mime }) => session.uploadAvatar({ bytes, mime }));
   handle('keys:backup', () => session.backupKeys());
 
   handle('contacts:resolve', ({ query }) => session.resolveProfile(query));
@@ -87,7 +88,7 @@ export function registerIpc(session: SquallSession, deps: IpcDeps): void {
   handle('chat:typing', ({ peer }) => session.sendTyping(peer));
   handle('chat:saveMedia', ({ bytes, defaultName }) => session.saveMedia(bytes, defaultName));
   handle('chat:linkPreview', ({ url }) => session.getLinkPreview(url));
-  handle('media:fetchImage', ({ url }) => session.fetchImage(url));
+  handle('media:fetchAvatar', ({ userId, version }) => session.fetchAvatar(userId, version));
   handle('chat:copyText', ({ text }) => session.copyText(text));
   handle('chat:readClipboardImage', () => session.readClipboardImage());
   handle('stego:embedPixels', ({ peer, rgba, text }) => session.stegoEmbedPixels(peer, rgba, text));
@@ -143,6 +144,7 @@ export function registerIpc(session: SquallSession, deps: IpcDeps): void {
     });
   };
   handleCall('call:getInit', () => session.getCallInit());
+  handleCall('call:getIceConfig', () => session.getIceConfig());
   handleCall('call:sendOffer', ({ peer, sdp }) => session.callSendOffer(peer, sdp));
   handleCall('call:sendAnswer', ({ peer, sdp }) => session.callSendAnswer(peer, sdp));
   handleCall('call:sendIce', ({ peer, candidate }) => session.callSendIce(peer, candidate));

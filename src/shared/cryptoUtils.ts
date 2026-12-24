@@ -68,6 +68,28 @@ export function padMessagePayload(
   return JSON.stringify(baseObj);
 }
 
+export const MESSAGE_PADDING_BUCKET = 512;
+
+export function padMessagePayloadBuckets(
+  text: string,
+  bucket = MESSAGE_PADDING_BUCKET,
+  random: () => number = Math.random
+): string {
+  const safeBucket = Math.max(1, Math.trunc(bucket));
+  const baseObj = { type: 'padded_msg', payload: text, pad: '' };
+  const baseLength = utf8Encode(JSON.stringify(baseObj)).length;
+  const targetSize = (Math.floor(baseLength / safeBucket) + 1) * safeBucket;
+  const padNeeded = Math.max(1, targetSize - baseLength);
+  const padChars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let padStr = '';
+  for (let i = 0; i < padNeeded; i++) {
+    const idx = Math.min(padChars.length - 1, Math.floor(random() * padChars.length));
+    padStr += padChars.charAt(idx);
+  }
+  baseObj.pad = padStr;
+  return JSON.stringify(baseObj);
+}
+
 export function unpadMessagePayload(decryptedStr: string): string {
   try {
     if (decryptedStr && decryptedStr.startsWith('{')) {
@@ -151,6 +173,48 @@ export function stegoDecodePixels(rgba: Uint8Array): string | null {
   return decoded.slice(STEGO_PREFIX.length);
 }
 
+export const SQF1_MAGIC = 'SQF1';
+export const MEDIA_PADDING_BUCKET = 4096;
+export const SQF1_HEADER_BYTES = 8;
+
+export function sqf1PaddedLength(length: number, bucket = MEDIA_PADDING_BUCKET): number {
+  const safeBucket = Math.max(SQF1_HEADER_BYTES, Math.trunc(bucket));
+  return Math.max(safeBucket, Math.ceil((SQF1_HEADER_BYTES + Math.max(0, length)) / safeBucket) * safeBucket);
+}
+
+export function isSqf1(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= SQF1_HEADER_BYTES &&
+    bytes[0] === 0x53 &&
+    bytes[1] === 0x51 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x31
+  );
+}
+
+/** Datei-/Sprachnachricht in SQF1-Container mit 4 KiB-Buckets verpacken. */
+export function padMediaSqf1(bytes: Uint8Array, bucket = MEDIA_PADDING_BUCKET): Uint8Array {
+  if (bytes.length > 0xffffffff) throw new Error('Datei ist zu groß.');
+  const safeBucket = Math.max(SQF1_HEADER_BYTES, Math.trunc(bucket));
+  const total = sqf1PaddedLength(bytes.length, safeBucket);
+  const out = new Uint8Array(total);
+  out[0] = 0x53;
+  out[1] = 0x51;
+  out[2] = 0x46;
+  out[3] = 0x31;
+  new DataView(out.buffer, out.byteOffset, out.byteLength).setUint32(4, bytes.length, false);
+  out.set(bytes, SQF1_HEADER_BYTES);
+  return out;
+}
+
+/** SQF1-Container auspacken; ältere ungepaddete Dateien werden unverändert zurückgegeben. */
+export function unpadMediaSqf1(bytes: Uint8Array): Uint8Array {
+  if (!isSqf1(bytes)) return bytes;
+  const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, false);
+  if (len > bytes.length - SQF1_HEADER_BYTES) throw new Error('Ungültige SQF1-Datei.');
+  return bytes.slice(SQF1_HEADER_BYTES, SQF1_HEADER_BYTES + len);
+}
+
 const subtle = (): SubtleCrypto => {
   const c = (globalThis as any).crypto as Crypto | undefined;
   if (!c?.subtle) throw new Error('WebCrypto nicht verfügbar.');
@@ -168,14 +232,42 @@ export async function sha256Hex(text: string): Promise<string> {
   return toHex(digest);
 }
 
+export const SAFETY_NUMBER_VERSION = 'SQUALL-SN-v2';
+export const SAFETY_NUMBER_ROUNDS = 5200;
+
+async function sha256Bytes(data: Uint8Array): Promise<Uint8Array> {
+  const digest = await subtle().digest('SHA-256', data as unknown as BufferSource);
+  return new Uint8Array(digest);
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+/**
+ * Safety Number nach SQUALL-SN-v2: iteratives SHA-256 mit 5200 Runden.
+ * Die Schlüssel werden kanonisch sortiert, damit beide Seiten dasselbe Ergebnis erhalten.
+ */
 export async function computeSecurityNumber(myKeyB64: string, peerKeyB64: string): Promise<string[]> {
-  const canonical = [myKeyB64 || '', peerKeyB64 || ''].sort().join('|');
-  const hex = await sha256Hex(canonical);
-  const bytes = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  const sorted = [String(myKeyB64 || ''), String(peerKeyB64 || '')].sort();
+  const low = sorted[0] ?? '';
+  const high = sorted[1] ?? '';
+  const keys = utf8Encode(`|${low}|${high}`);
+  let digest = await sha256Bytes(utf8Encode(`${SAFETY_NUMBER_VERSION}|${low}|${high}`));
+  for (let round = 0; round < SAFETY_NUMBER_ROUNDS; round++) {
+    digest = await sha256Bytes(concatBytes([digest, utf8Encode(`|round:${round}`), keys]));
+  }
   const groups: string[] = [];
   for (let i = 0; i < 12; i++) {
-    const value = (((bytes[i * 2] ?? 0) << 8) | (bytes[i * 2 + 1] ?? 0)) % 100000;
+    const value = (((digest[i * 2] ?? 0) << 8) | (digest[i * 2 + 1] ?? 0)) % 100000;
     groups.push(String(value).padStart(5, '0'));
   }
   return groups;

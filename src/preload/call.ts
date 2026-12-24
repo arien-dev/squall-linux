@@ -4,6 +4,7 @@ const invoke = (channel: string, payload?: unknown) => ipcRenderer.invoke(channe
 
 const callBridge = {
   getInit: () => invoke('call:getInit'),
+  getIceConfig: () => invoke('call:getIceConfig'),
   sendOffer: (peer: string, sdp: unknown) => invoke('call:sendOffer', { peer, sdp }),
   sendAnswer: (peer: string, sdp: unknown) => invoke('call:sendAnswer', { peer, sdp }),
   sendIce: (peer: string, candidate: unknown) => invoke('call:sendIce', { peer, candidate }),

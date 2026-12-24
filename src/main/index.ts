@@ -23,6 +23,7 @@ import type { CallEventMessage, CallInit, MainEvent } from '../shared/protocol';
 import type { NotificationContent } from './notifications/content';
 import { buildCallNotification } from './notifications/content';
 import { extractDeepLinksFromArgs, type DeepLinkTarget } from './system/deepLinks';
+import { configureSystemTrustStore } from './net/tls';
 
 const APP_PROTOCOL = 'app';
 const APP_HOST = 'squall';
@@ -669,6 +670,7 @@ function setupCspHeaders(): void {
 }
 
 async function start(): Promise<void> {
+  configureSystemTrustStore();
   protocol.handle(APP_PROTOCOL, handleAppProtocol);
   setupPermissions();
   setupCspHeaders();
@@ -770,7 +772,7 @@ async function start(): Promise<void> {
     // Kein Tray verfügbar: Schließen beendet die App
   }
   createMainWindow();
-  updater.start();
+  // Kein automatischer Update-Abruf im Hintergrund (keine ungefragten externen Requests).
 
   if (hiddenArg && startHiddenAccepted) {
     // Hauptfenster bleibt versteckt; Tray-Menü holt es hervor

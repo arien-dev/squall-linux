@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { CallStateMachine } from '../../shared/calls/stateMachine';
-import type { CallInfo, CallSignalData, CallSignalPayload, ServerMessage } from '../../shared/types';
+import type { CallInfo, CallSignalData, CallSignalPayload, IceConfig, ServerMessage } from '../../shared/types';
 import type { CallEventMessage, CallInit, MainEvent } from '../../shared/protocol';
 import { RING_TIMEOUT_MS } from '../../shared/cryptoUtils';
 
@@ -16,6 +16,7 @@ export interface CallDeps {
   ) => Promise<boolean>;
   deleteServerMessage: (messageId: string) => Promise<void>;
   recordCallEvent: (peer: string, isOwn: boolean, callType: 'audio' | 'video', event: 'ended' | 'missed', durationSec: number) => void;
+  getIceConfig: () => IceConfig;
   openCallWindow: (init: CallInit) => Promise<void>;
   closeCallWindow: () => void;
   sendCallWindowEvent: (event: CallEventMessage) => void;
@@ -167,7 +168,7 @@ export class CallManager {
     this.queuedOffers = [];
     const names: Record<string, string> = {};
     for (const t of targets) names[t] = this.deps.contactName(t);
-    this.callInit = { call: this.callInfo, queuedOffers: [], names };
+    this.callInit = { call: this.callInfo, queuedOffers: [], names, ice: this.deps.getIceConfig() };
     this.startedAt = null;
     this.incomingActive = false;
     this.deps.setPowerSave(true);
@@ -258,7 +259,7 @@ export class CallManager {
           for (const [, entry] of active.peers) {
             if (entry.sdp) this.queuedOffers.push({ peer: entry.number, sdp: entry.sdp });
           }
-          this.callInit = { call: this.callInfo, queuedOffers: this.queuedOffers, names };
+          this.callInit = { call: this.callInfo, queuedOffers: this.queuedOffers, names, ice: this.deps.getIceConfig() };
           this.startedAt = null;
           this.incomingActive = true;
           this.deps.setPowerSave(true);

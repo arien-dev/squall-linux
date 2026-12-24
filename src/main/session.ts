@@ -4,34 +4,35 @@ import { basename, extname, join, resolve as resolvePath } from 'node:path';
 import { app, clipboard, dialog, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell } from 'electron';
 import { homedir } from 'node:os';
 import QRCode from 'qrcode';
-import { ApiClient, ApiError, resolveBaseUrl } from './api/client';
+import { ApiClient, ApiError, resolveBaseUrl, resolveTokenExpiry, TOKEN_TTL_MS, tokenExpiryFromJwt } from './api/client';
 import { RealtimeSocket } from './ws/socket';
 import { EncryptedCache } from './cache/cache';
-import { PrefsAndSafetyStore } from './vault/safety';
+import { PrefsAndSafetyStore, stripLegacyPasskeyFields } from './vault/safety';
 import { VaultStore, type SafeStorageLike } from './vault/vault';
 import { CallManager } from './calls/manager';
-import { fetchRemoteImage } from './media/imageProxy';
+import { sanitizeIceConfig } from './calls/ice';
 import { buildMessageNotification, NotificationDeduper, type NotificationContent } from './notifications/content';
 import { resolveAppImagePath, installAutoStart, removeAutoStart, isAutoStartEnabled, installDesktopIntegration, removeDesktopIntegration } from './system/autostart';
 import { APP_ID } from './system/autostart';
 import type { DeepLinkTarget } from './system/deepLinks';
 import {
   DEFAULT_SCRYPT,
+  computeSenderKeyId,
   decryptMediaBytes,
-  decryptPayload,
-  decryptPrivateKey,
+  decryptPayloadCompat,
   deriveSharedAesKey,
   encryptMediaBytes,
-  encryptPayload,
+  encryptPayloadV2,
   encryptPrivateKey,
   exportPrivateJwk,
   exportPublicKeyB64,
   generate8DigitNumber,
   generateEcdhKeyPair,
   importPrivateJwk,
-  importPublicKeyB64
+  importPublicKeyB64,
+  unlockAndMigratePrivateKey
 } from './crypto/crypto';
-import { computeSecurityNumber, getKeyFingerprint, MAX_PLAINTEXT_UPLOAD_BYTES, stegoDecodePixels, stegoEncodePixels } from '../shared/cryptoUtils';
+import { computeSecurityNumber, getKeyFingerprint, MAX_UPLOAD_BYTES, sqf1PaddedLength, stegoDecodePixels, stegoEncodePixels } from '../shared/cryptoUtils';
 import type {
   AppPhase,
   AttachmentInfo,
@@ -54,6 +55,7 @@ import type {
   ContactRecord,
   FilePayload,
   GroupRecord,
+  IceConfig,
   MessageKind,
   MessageView,
   ParsedPayload,
@@ -89,10 +91,8 @@ export function defaultSettings(): AppSettings {
     bubbleSize: 65,
     chatTheme: 'default',
     bubbleColor: '',
-    padding: false,
     watermark: false,
     notificationsEnabled: true,
-    messagePreview: false,
     muteMessages: false,
     closeToTray: true,
     autoStart: false,
@@ -117,7 +117,8 @@ export function dedupeContacts(list: ContactRecord[]): ContactRecord[] {
       ...incoming,
       number,
       nickname: incoming.nickname || prev.nickname,
-      avatarUrl: incoming.avatarUrl || prev.avatarUrl,
+      userId: incoming.userId || prev.userId,
+      avatarUpdatedAt: incoming.avatarUpdatedAt || prev.avatarUpdatedAt,
       displayName: incoming.displayName || prev.displayName,
       username: incoming.username || prev.username,
       bio: incoming.bio || prev.bio,
@@ -128,27 +129,49 @@ export function dedupeContacts(list: ContactRecord[]): ContactRecord[] {
 }
 
 function normalizeVaultData(raw: any): VaultData {
+  const cleaned = stripLegacyPasskeyFields(raw && typeof raw === 'object' ? raw : {}).value as any;
   const base = defaultSettings();
-  const settings = { ...base, ...(raw?.settings && typeof raw.settings === 'object' ? raw.settings : {}) };
+  const settings = { ...base, ...(cleaned?.settings && typeof cleaned.settings === 'object' ? cleaned.settings : {}) };
+  // Padding ist fest aktiv (512-Byte-Buckets) und Benachrichtigungen sind immer generisch.
+  delete (settings as unknown as Record<string, unknown>).padding;
+  delete (settings as unknown as Record<string, unknown>).messagePreview;
   if (settings.language !== 'de' && settings.language !== 'en') settings.language = 'de';
+  const rawProfile = cleaned?.profile && typeof cleaned.profile === 'object' ? { ...(cleaned.profile as Record<string, unknown>) } : {};
+  delete rawProfile.avatar_url;
+  const rawContacts = Array.isArray(cleaned?.contacts)
+    ? (cleaned.contacts as Array<Record<string, unknown>>).map((c) => {
+        const copy = { ...c };
+        delete copy.avatarUrl;
+        delete copy.avatar_url;
+        return copy as unknown as ContactRecord;
+      })
+    : [];
+  const tokenExpiresAt = Number(cleaned?.tokenExpiresAt);
   return {
     schema: 1,
-    accessToken: String(raw?.accessToken || ''),
-    user: raw?.user as UserInfo,
-    profile: raw?.profile as ProfileInfo,
-    privateJwk: raw?.privateJwk as JsonWebKey,
-    publicKeyB64: String(raw?.publicKeyB64 || ''),
-    contacts: Array.isArray(raw?.contacts) ? dedupeContacts(raw.contacts as ContactRecord[]) : [],
-    hiddenContacts: Array.isArray(raw?.hiddenContacts) ? (raw.hiddenContacts as string[]) : [],
-    groups: Array.isArray(raw?.groups) ? (raw.groups as GroupRecord[]) : [],
-    verifications: raw?.verifications && typeof raw.verifications === 'object' ? raw.verifications : {},
+    accessToken: String(cleaned?.accessToken || ''),
+    tokenExpiresAt: Number.isFinite(tokenExpiresAt) && tokenExpiresAt > 0 ? tokenExpiresAt : 0,
+    user: cleaned?.user as UserInfo,
+    profile: rawProfile as unknown as ProfileInfo,
+    privateJwk: cleaned?.privateJwk as JsonWebKey,
+    publicKeyB64: String(cleaned?.publicKeyB64 || ''),
+    contacts: dedupeContacts(rawContacts),
+    hiddenContacts: Array.isArray(cleaned?.hiddenContacts) ? (cleaned.hiddenContacts as string[]) : [],
+    groups: Array.isArray(cleaned?.groups) ? (cleaned.groups as GroupRecord[]) : [],
+    verifications: cleaned?.verifications && typeof cleaned.verifications === 'object' ? cleaned.verifications : {},
     settings,
-    unread: raw?.unread && typeof raw.unread === 'object' ? raw.unread : {},
-    onboardedV1: !!raw?.onboardedV1
+    unread: cleaned?.unread && typeof cleaned.unread === 'object' ? cleaned.unread : {},
+    onboardedV1: !!cleaned?.onboardedV1,
+    localSupportTickets: cleaned?.localSupportTickets && typeof cleaned.localSupportTickets === 'object' ? cleaned.localSupportTickets : {}
   };
 }
 
-const SUPPORT_NUMBERS = new Set(['11111111', '111111', '00000000', '000000']);
+const SUPPORT_NUMBER = '11111111';
+const SUPPORT_NUMBERS = new Set([SUPPORT_NUMBER]);
+const TURN_REFRESH_MS = 5 * 60 * 1000;
+const MAX_AVATAR_BYTES = 512 * 1024;
+const GENERIC_LOGIN_ERROR = 'Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.';
+const GENERIC_REGISTER_ERROR = 'Registrierung fehlgeschlagen. Bitte erneut versuchen.';
 
 export function isSupportNumber(value: string): boolean {
   return SUPPORT_NUMBERS.has(String(value || '').trim());
@@ -223,6 +246,7 @@ export class SquallSession {
     privateJwk: JsonWebKey;
     publicKeyB64: string;
     accountPassword: string | null;
+    tokenExpiresAt: number;
   } | null = null;
   private vaultData: VaultData | null = null;
   private privateKey: CryptoKey | null = null;
@@ -244,11 +268,16 @@ export class SquallSession {
   private qrScanTimer: NodeJS.Timeout | null = null;
   private voiceSessionActive = false;
   private linkPreviewCache = new Map<string, { at: number; data: LinkPreviewResult | null }>();
-  private imageCache = new Map<string, { at: number; dataUrl: string }>();
+  private avatarCache = new Map<string, { at: number; dataUrl: string }>();
   private fallbackPollTimer: NodeJS.Timeout | null = null;
   private handlingUnauthorized = false;
   private lastAutoLockCheck = 0;
   private destroyed = false;
+  private safeStorageAdapter: SafeStorageLike | null = null;
+  private iceConfig: IceConfig = { iceServers: [], iceTransportPolicy: 'all', relayRecommended: false };
+  private iceFetchedAt = 0;
+  private iceTimer: NodeJS.Timeout | null = null;
+  private iceFetchPromise: Promise<void> | null = null;
 
   constructor() {
     this.dir = join(app.getPath('appData'), 'SQUALL');
@@ -260,6 +289,7 @@ export class SquallSession {
       encryptString: async (plaintext) => safeStorage.encryptString(plaintext).toString('base64'),
       decryptString: async (encryptedBase64) => safeStorage.decryptString(Buffer.from(encryptedBase64, 'base64'))
     };
+    this.safeStorageAdapter = safeStorageAdapter;
     this.vault = new VaultStore(this.dir, { kdf: DEFAULT_SCRYPT, safeStorage: safeStorageAdapter, safetyStore: this.prefs });
     this.cache = new EncryptedCache(join(this.dir, 'cache.enc'));
     const baseUrl = resolveBaseUrl(app.isPackaged, process.env);
@@ -267,6 +297,9 @@ export class SquallSession {
     this.ws = new RealtimeSocket(baseUrl);
     this.api.onUnauthorized = () => {
       void this.handleUnauthorized();
+    };
+    this.api.onSessionRevoked = () => {
+      void this.handleSessionRevoked();
     };
   }
 
@@ -281,6 +314,7 @@ export class SquallSession {
       recordCallEvent: (peer, isOwn, callType, event, duration) => {
         void this.recordCallEvent(peer, isOwn, callType, event, duration);
       },
+      getIceConfig: () => this.getIceConfig(),
       openCallWindow: (init) => this.host.openCallWindow(init),
       closeCallWindow: () => this.host.closeCallWindow(),
       sendCallWindowEvent: (event) => this.host.sendCallWindowEvent(event),
@@ -307,6 +341,11 @@ export class SquallSession {
 
   async init(): Promise<void> {
     this.keyringAvailable = await this.vault.canUseKeyring();
+    try {
+      this.prefs.purgeLegacyPasskeyData();
+    } catch {
+      // Bereinigung darf den Start nicht blockieren
+    }
     this.prefs.writePrefs({});
     await this.loadPublicSettings();
     // Dead-Man's-Switch beim Start VOR dem Entsperren prüfen
@@ -408,6 +447,9 @@ export class SquallSession {
       // ignore
     }
     this.ws.disconnect();
+    this.stopTurnRefresh();
+    this.resetIceConfig();
+    this.avatarCache.clear();
     try {
       await this.saveCacheNow();
     } catch {
@@ -508,20 +550,37 @@ export class SquallSession {
   // ---------------------------------------------------------------------------
 
   private async ensureProfileKeys(profile: ProfileInfo, password: string, token: string): Promise<{ privateKey: CryptoKey; privateJwk: JsonWebKey; publicKeyB64: string; profile: ProfileInfo }> {
+    this.api.setToken(token);
     if (profile.public_key && profile.encrypted_private_key) {
-      const privateKey = await decryptPrivateKey(profile.encrypted_private_key, password);
+      const unlocked = await unlockAndMigratePrivateKey(profile.encrypted_private_key, password);
+      const privateKey = unlocked.key;
+      let nextProfile: ProfileInfo = { ...profile };
+      if (unlocked.encryptedPrivateKey) {
+        // Bestehende PBKDF2-Vaults werden beim Login transparent auf Argon2id migriert.
+        const reencrypted = unlocked.encryptedPrivateKey;
+        const updated = await this.api.request<ProfileInfo[]>('/api/profiles/update', {
+          method: 'PATCH',
+          body: { encrypted_private_key: reencrypted }
+        });
+        const first = Array.isArray(updated) && updated[0] ? updated[0] : null;
+        nextProfile = { ...profile, encrypted_private_key: reencrypted, ...(first || {}) };
+        if (!nextProfile.encrypted_private_key) nextProfile.encrypted_private_key = reencrypted;
+        nextProfile.public_key = profile.public_key;
+      }
       const privateJwk = await exportPrivateJwk(privateKey);
-      return { privateKey, privateJwk, publicKeyB64: profile.public_key, profile };
+      return { privateKey, privateJwk, publicKeyB64: profile.public_key, profile: nextProfile };
     }
     const pair = await generateEcdhKeyPair();
     const publicKeyB64 = await exportPublicKeyB64(pair.publicKey);
     const encryptedPrivateKeyStr = await encryptPrivateKey(pair.privateKey, password);
-    this.api.setToken(token);
     const updated = await this.api.request<ProfileInfo[]>('/api/profiles/update', {
       method: 'PATCH',
       body: { public_key: publicKeyB64, encrypted_private_key: encryptedPrivateKeyStr }
     });
-    const nextProfile: ProfileInfo = { ...profile, public_key: publicKeyB64, encrypted_private_key: encryptedPrivateKeyStr, ...(Array.isArray(updated) && updated[0] ? updated[0] : {}) };
+    const first = Array.isArray(updated) && updated[0] ? updated[0] : null;
+    const nextProfile: ProfileInfo = { ...profile, public_key: publicKeyB64, encrypted_private_key: encryptedPrivateKeyStr, ...(first || {}) };
+    if (!nextProfile.public_key) nextProfile.public_key = publicKeyB64;
+    if (!nextProfile.encrypted_private_key) nextProfile.encrypted_private_key = encryptedPrivateKeyStr;
     const privateJwk = await exportPrivateJwk(pair.privateKey);
     return { privateKey: pair.privateKey, privateJwk, publicKeyB64, profile: nextProfile };
   }
@@ -536,15 +595,17 @@ export class SquallSession {
         body: { identifier: identifier.trim(), password },
         auth: false
       });
-      if (!data?.access_token || !data.user || !data.profile) return { ok: false, error: 'Ungültige Serverantwort.' };
-      this.api.setToken(data.access_token);
+      if (!data?.access_token || !data.user || !data.profile) return { ok: false, error: GENERIC_LOGIN_ERROR };
+      const tokenExpiresAt = resolveTokenExpiry(data as unknown as Record<string, unknown>);
+      this.api.setToken(data.access_token, tokenExpiresAt);
       let keys;
       try {
         keys = await this.ensureProfileKeys(data.profile, password, data.access_token);
-      } catch (e) {
+      } catch {
         this.api.setToken(null);
-        return { ok: false, error: e instanceof Error ? e.message : 'Privater Schlüssel konnte nicht entschlüsselt werden.' };
+        return { ok: false, error: GENERIC_LOGIN_ERROR };
       }
+      this.api.setToken(data.access_token, tokenExpiresAt);
       this.pendingSession = {
         user: data.user,
         profile: keys.profile,
@@ -552,15 +613,16 @@ export class SquallSession {
         privateKey: keys.privateKey,
         privateJwk: keys.privateJwk,
         publicKeyB64: keys.publicKeyB64,
-        accountPassword: password
+        accountPassword: password,
+        tokenExpiresAt
       };
       this.prefs.writePrefs({ savedIdentifier: data.user.username });
       this.phase = 'passcode-setup';
       this.host?.emitMain({ type: 'phase', phase: this.phase });
       return { ok: true, needsPasscodeSetup: true };
-    } catch (e) {
+    } catch {
       this.api.setToken(null);
-      return { ok: false, error: e instanceof Error ? e.message : 'Anmeldung fehlgeschlagen.' };
+      return { ok: false, error: GENERIC_LOGIN_ERROR };
     }
   }
 
@@ -576,7 +638,6 @@ export class SquallSession {
       const pair = await generateEcdhKeyPair();
       const publicKeyB64 = await exportPublicKeyB64(pair.publicKey);
       const encryptedPrivateKeyStr = await encryptPrivateKey(pair.privateKey, password);
-      let lastError = 'Registrierung fehlgeschlagen.';
       for (let attempt = 0; attempt < 10; attempt++) {
         const mainNumber = generate8DigitNumber();
         try {
@@ -592,8 +653,9 @@ export class SquallSession {
               invite_code: inviteCode?.trim() || undefined
             }
           });
-          if (!data?.access_token) return { ok: false, error: 'Ungültige Serverantwort.' };
-          this.api.setToken(data.access_token);
+          if (!data?.access_token || !data.user || !data.profile) return { ok: false, error: GENERIC_REGISTER_ERROR };
+          const tokenExpiresAt = resolveTokenExpiry(data as unknown as Record<string, unknown>);
+          this.api.setToken(data.access_token, tokenExpiresAt);
           const privateJwk = await exportPrivateJwk(pair.privateKey);
           this.pendingSession = {
             user: data.user,
@@ -602,7 +664,8 @@ export class SquallSession {
             privateKey: pair.privateKey,
             privateJwk,
             publicKeyB64,
-            accountPassword: password
+            accountPassword: password,
+            tokenExpiresAt
           };
           this.prefs.writePrefs({ savedIdentifier: data.user.username });
           this.phase = 'passcode-setup';
@@ -610,16 +673,16 @@ export class SquallSession {
           return { ok: true, needsPasscodeSetup: true };
         } catch (e) {
           const err = e as ApiError;
-          lastError = err?.message || lastError;
-          if (err?.status === 409 && /Haupt-ID/i.test(lastError) && attempt < 9) continue;
+          const message = err?.message || '';
+          if (err?.status === 409 && /Haupt-ID/i.test(message) && attempt < 9) continue;
           this.api.setToken(null);
-          return { ok: false, error: lastError };
+          return { ok: false, error: GENERIC_REGISTER_ERROR };
         }
       }
       this.api.setToken(null);
-      return { ok: false, error: lastError };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : 'Registrierung fehlgeschlagen.' };
+      return { ok: false, error: GENERIC_REGISTER_ERROR };
+    } catch {
+      return { ok: false, error: GENERIC_REGISTER_ERROR };
     }
   }
 
@@ -632,6 +695,7 @@ export class SquallSession {
     const vaultData: VaultData = {
       schema: 1,
       accessToken: pending.accessToken,
+      tokenExpiresAt: pending.tokenExpiresAt,
       user: pending.user,
       profile: pending.profile,
       privateJwk: pending.privateJwk,
@@ -642,7 +706,8 @@ export class SquallSession {
       verifications: {},
       settings: { ...defaultSettings(), autoStart: isAutoStartEnabled() },
       unread: {},
-      onboardedV1: false
+      onboardedV1: false,
+      localSupportTickets: {}
     };
     const useKeyring = enableKeyring && this.keyringAvailable;
     try {
@@ -657,19 +722,98 @@ export class SquallSession {
     return { ok: true, snapshot: await this.getSnapshot() ?? undefined };
   }
 
+  private async keyringTokenUsable(): Promise<boolean> {
+    if (!this.safeStorageAdapter) return false;
+    try {
+      if (!(await this.safeStorageAdapter.isAvailable())) return false;
+      const backend = await this.safeStorageAdapter.backend();
+      return !!backend && backend !== 'basic_text' && backend !== 'unknown';
+    } catch {
+      return false;
+    }
+  }
+
+  /** Speichert das Sitzungstoken im OS-Schlüsselbund (safeStorage) oder verschlüsselt im Vault. */
+  private async storeSessionToken(token: string, expiresAt: number): Promise<void> {
+    if (!this.vaultData) return;
+    this.vaultData.tokenExpiresAt = expiresAt;
+    if (this.safeStorageAdapter && (await this.keyringTokenUsable())) {
+      try {
+        const encrypted = await this.safeStorageAdapter.encryptString(JSON.stringify({ token, expiresAt }));
+        this.prefs.writeSafety({ sessionTokenEncrypted: encrypted });
+        this.vaultData.accessToken = '';
+        return;
+      } catch {
+        // Fallback auf verschlüsselten Vault
+      }
+    }
+    this.prefs.writeSafety({ sessionTokenEncrypted: null });
+    this.vaultData.accessToken = token;
+  }
+
+  private async readSessionToken(): Promise<{ token: string; expiresAt: number } | null> {
+    const safety = this.prefs.readSafety();
+    if (safety.sessionTokenEncrypted && this.safeStorageAdapter) {
+      try {
+        if (await this.safeStorageAdapter.isAvailable()) {
+          const decrypted = await this.safeStorageAdapter.decryptString(safety.sessionTokenEncrypted);
+          const parsed = JSON.parse(decrypted) as { token?: string; expiresAt?: number };
+          if (parsed && typeof parsed.token === 'string' && parsed.token) {
+            const exp = Number(parsed.expiresAt);
+            return { token: parsed.token, expiresAt: Number.isFinite(exp) && exp > 0 ? exp : Date.now() + TOKEN_TTL_MS };
+          }
+        }
+      } catch {
+        // Fallback auf Vault
+      }
+    }
+    const token = this.vaultData?.accessToken || '';
+    if (!token) return null;
+    let exp = Number(this.vaultData?.tokenExpiresAt) || 0;
+    if (!exp) {
+      // Alt-Vault ohne gespeicherte Ablaufzeit: JWT-exp verwenden (max. 24 h ab jetzt).
+      exp = tokenExpiryFromJwt(token, Date.now()) ?? 0;
+    }
+    return { token, expiresAt: exp };
+  }
+
+  private async abortSessionExpired(message: string): Promise<void> {
+    this.vaultData = null;
+    this.privateKey = null;
+    await this.wipeLocalKeepIdentifier(true);
+    this.host?.emitMain({ type: 'toast', message, error: true });
+  }
+
   private async activateSession(data: VaultData, privateKey: CryptoKey, initial: boolean): Promise<void> {
     this.vaultData = normalizeVaultData(data);
     this.privateKey = privateKey;
     this.sharedKeyCache.clear();
+    const now = Date.now();
+    const sessionToken = await this.readSessionToken();
+    if (!sessionToken || !sessionToken.token) {
+      await this.abortSessionExpired('Sitzung abgelaufen. Bitte erneut anmelden.');
+      return;
+    }
+    const effectiveExpiry = sessionToken.expiresAt > 0 ? sessionToken.expiresAt : now + TOKEN_TTL_MS;
+    if (effectiveExpiry <= now) {
+      await this.abortSessionExpired('Sitzung abgelaufen. Bitte erneut anmelden.');
+      return;
+    }
+    this.vaultData.accessToken = sessionToken.token;
+    this.vaultData.tokenExpiresAt = effectiveExpiry;
     this.phase = 'unlocked';
-    this.api.setToken(this.vaultData.accessToken);
+    this.api.setToken(sessionToken.token, effectiveExpiry);
     const dek = this.vault.getDek();
     if (dek) await this.cache.load(dek);
+    await this.storeSessionToken(sessionToken.token, effectiveExpiry);
     this.callManager.setSelfNumber(this.vaultData.user.main_number);
     this.notificationDeduper.clear();
     this.prefs.resetFailedAttempts();
     this.prefs.forceTouchActivity(Date.now());
+    await this.saveVault();
     this.startWs();
+    this.startTurnRefresh();
+    void this.refreshTurnCredentials(true).catch(() => {});
     await Promise.allSettled([this.refreshBurners(), this.refreshChats()]);
     void this.mergeServerContacts().catch(() => {});
     void this.fetchPendingSignals().catch(() => {});
@@ -765,6 +909,9 @@ export class SquallSession {
     await this.saveCacheNow();
     this.ws.disconnect();
     this.clearTimers();
+    this.stopTurnRefresh();
+    this.resetIceConfig();
+    this.avatarCache.clear();
     this.host?.cancelCallNotification();
     this.cache.lock();
     this.vault.lock();
@@ -800,6 +947,9 @@ export class SquallSession {
     }
     this.ws.disconnect();
     this.clearTimers();
+    this.stopTurnRefresh();
+    this.resetIceConfig();
+    this.avatarCache.clear();
     this.host?.cancelCallNotification();
     this.cache.wipeFile();
     this.vault.wipeVaultFiles();
@@ -851,6 +1001,18 @@ export class SquallSession {
     }
   }
 
+  /** 401/403 mit session_revoked: Sitzung löschen, sauber abmelden, Neu-Login erforderlich. */
+  private async handleSessionRevoked(): Promise<void> {
+    if (this.handlingUnauthorized) return;
+    this.handlingUnauthorized = true;
+    try {
+      await this.wipeLocalKeepIdentifier(true);
+      this.host?.emitMain({ type: 'toast', message: 'Sitzung widerrufen. Bitte erneut anmelden.', error: true });
+    } finally {
+      this.handlingUnauthorized = false;
+    }
+  }
+
   async changePasscode(currentPasscode: string, newPasscode: string): Promise<{ ok: boolean; error?: string }> {
     if (this.phase !== 'unlocked') return { ok: false, error: 'Vault ist gesperrt.' };
     if (!newPasscode || newPasscode.length < 8) return { ok: false, error: 'Der neue Passcode muss mindestens 8 Zeichen lang sein.' };
@@ -864,28 +1026,31 @@ export class SquallSession {
 
   async updateAccountWrap(identifier: string, password: string): Promise<{ ok: boolean; error?: string }> {
     if (this.phase !== 'unlocked' || !this.vaultData) return { ok: false, error: 'Vault ist gesperrt.' };
-    const oldToken = this.vaultData.accessToken;
+    const oldToken = this.api.token;
+    const oldExpiresAt = this.api.getTokenExpiresAt();
     try {
       const data = await this.api.request<{ user: UserInfo; profile: ProfileInfo; access_token: string }>('/api/auth/login', {
         method: 'POST',
         body: { identifier: identifier.trim(), password },
         auth: false
       });
-      if (!data?.user || !data?.profile || !data?.access_token) return { ok: false, error: 'Ungültige Serverantwort.' };
-      if (data.user.id !== this.vaultData.user.id) return { ok: false, error: 'Die eingegebenen Zugangsdaten gehören nicht zum aktuellen Konto.' };
+      if (!data?.user || !data?.profile || !data?.access_token) return { ok: false, error: GENERIC_LOGIN_ERROR };
+      if (data.user.id !== this.vaultData.user.id) return { ok: false, error: GENERIC_LOGIN_ERROR };
       if ((data.profile.public_key || '') !== this.vaultData.publicKeyB64) {
         return { ok: false, error: 'Der öffentliche Schlüssel des Kontos weicht ab. Aktualisierung abgebrochen.' };
       }
       // alten Wrap beibehalten bis alles geprüft ist
       await this.vault.replaceAccountPasswordWrap(password);
-      this.vaultData.accessToken = data.access_token;
+      const tokenExpiresAt = resolveTokenExpiry(data as unknown as Record<string, unknown>);
       this.vaultData.profile = { ...this.vaultData.profile, ...data.profile };
-      this.api.setToken(data.access_token);
+      delete (this.vaultData.profile as unknown as Record<string, unknown>).avatar_url;
+      await this.storeSessionToken(data.access_token, tokenExpiresAt);
+      this.api.setToken(data.access_token, tokenExpiresAt);
       await this.saveVault();
       return { ok: true };
     } catch (e) {
       // bei Fehler bleibt der alte Wrap unverändert; Token zurücksetzen
-      this.api.setToken(oldToken);
+      this.api.setToken(oldToken, oldExpiresAt);
       return { ok: false, error: e instanceof Error ? e.message : 'Kontopasswort konnte nicht geprüft werden.' };
     }
   }
@@ -1022,7 +1187,7 @@ export class SquallSession {
       const v = patch.bubbleColor.trim();
       s.bubbleColor = /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '';
     }
-    for (const key of ['padding', 'watermark', 'notificationsEnabled', 'messagePreview', 'muteMessages', 'closeToTray', 'autoStart', 'autoUnlock', 'callFullscreen'] as const) {
+    for (const key of ['watermark', 'notificationsEnabled', 'muteMessages', 'closeToTray', 'autoStart', 'autoUnlock', 'callFullscreen'] as const) {
       if (typeof patch[key] === 'boolean') {
         if (key === 'autoStart') continue;
         if (key === 'autoUnlock' && patch[key] === true) {
@@ -1043,12 +1208,10 @@ export class SquallSession {
   async updateProfile(patch: Record<string, unknown>): Promise<{ ok: boolean; snapshot?: AppSnapshot; error?: string }> {
     if (this.phase !== 'unlocked' || !this.vaultData) return { ok: false, error: 'Vault ist gesperrt.' };
     const allowed: Record<string, unknown> = {};
-    if (typeof patch.display_name === 'string') allowed.display_name = patch.display_name.slice(0, 60);
-    if (typeof patch.avatar_url === 'string') {
-      const v = patch.avatar_url.trim();
-      if (v && !/^https?:\/\//i.test(v)) return { ok: false, error: 'Avatar-URL muss mit http:// oder https:// beginnen.' };
-      allowed.avatar_url = v.slice(0, 1000);
+    if ('avatar_url' in patch || 'avatarUrl' in patch) {
+      return { ok: false, error: 'Externe Avatar-URLs werden nicht unterstützt. Bitte lade ein Profilbild hoch.' };
     }
+    if (typeof patch.display_name === 'string') allowed.display_name = patch.display_name.slice(0, 60);
     if (typeof patch.bio === 'string') allowed.bio = patch.bio.slice(0, 160);
     if (typeof patch.share_profile === 'boolean') allowed.share_profile = patch.share_profile;
     if (typeof patch.read_receipts_enabled === 'boolean') allowed.read_receipts_enabled = patch.read_receipts_enabled;
@@ -1057,10 +1220,61 @@ export class SquallSession {
       const updated = await this.api.request<ProfileInfo[]>('/api/profiles/update', { method: 'PATCH', body: allowed });
       const first = Array.isArray(updated) ? updated[0] : null;
       if (first) this.vaultData.profile = { ...this.vaultData.profile, ...first };
+      delete (this.vaultData.profile as unknown as Record<string, unknown>).avatar_url;
       await this.saveVault();
       return { ok: true, snapshot: await this.getSnapshot() ?? undefined };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : 'Profil konnte nicht aktualisiert werden.' };
+    }
+  }
+
+  async uploadAvatar(input: { bytes: Uint8Array; mime: string }): Promise<{ ok: boolean; snapshot?: AppSnapshot; error?: string }> {
+    if (this.phase !== 'unlocked' || !this.vaultData) return { ok: false, error: 'Vault ist gesperrt.' };
+    const bytes = input?.bytes;
+    const mime = String(input?.mime || '').toLowerCase();
+    if (!(bytes instanceof Uint8Array) || bytes.length === 0) return { ok: false, error: 'Kein Bild ausgewählt.' };
+    if (bytes.length > MAX_AVATAR_BYTES) return { ok: false, error: 'Profilbild ist zu groß (max. 512 KB).' };
+    const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : mime;
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(normalizedMime)) {
+      return { ok: false, error: 'Nur PNG, JPEG, WebP oder GIF erlaubt.' };
+    }
+    try {
+      const res = await this.api.request<Record<string, unknown>>('/api/avatar', {
+        method: 'POST',
+        rawBody: bytes,
+        headers: { 'Content-Type': normalizedMime, Accept: 'application/json' },
+        timeoutMs: 60000
+      });
+      const updatedAt = res && typeof res.avatar_updated_at === 'string' ? res.avatar_updated_at : new Date().toISOString();
+      this.vaultData.profile = { ...this.vaultData.profile, avatar_updated_at: updatedAt };
+      delete (this.vaultData.profile as unknown as Record<string, unknown>).avatar_url;
+      this.avatarCache.clear();
+      await this.saveVault();
+      this.host?.emitMain({ type: 'refresh', scope: 'all' });
+      return { ok: true, snapshot: (await this.getSnapshot()) ?? undefined };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'Profilbild konnte nicht hochgeladen werden.' };
+    }
+  }
+
+  async fetchAvatar(userId: string, version?: string | number | null): Promise<{ ok: boolean; dataUrl?: string; error?: string }> {
+    if (this.phase !== 'unlocked' || !this.vaultData) return { ok: false, error: 'Vault ist gesperrt.' };
+    const id = String(userId || '').trim();
+    if (!id || id.length > 200 || !/^[A-Za-z0-9_.:-]+$/.test(id)) return { ok: false, error: 'Ungültige Nutzer-ID.' };
+    const cacheKey = `${id}|${version == null ? '' : String(version).slice(0, 100)}`;
+    const cached = this.avatarCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 30 * 60 * 1000) return { ok: true, dataUrl: cached.dataUrl };
+    try {
+      const img = await this.api.getAvatarBytes(id);
+      const dataUrl = `data:${img.contentType};base64,${Buffer.from(img.bytes).toString('base64')}`;
+      if (this.avatarCache.size >= 200) {
+        const oldest = this.avatarCache.keys().next().value;
+        if (oldest) this.avatarCache.delete(oldest);
+      }
+      this.avatarCache.set(cacheKey, { at: Date.now(), dataUrl });
+      return { ok: true, dataUrl };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'Profilbild konnte nicht geladen werden.' };
     }
   }
 
@@ -1158,6 +1372,60 @@ export class SquallSession {
     return this.getSharedKey(contact.pubKeyB64);
   }
 
+  private currentKeyEpoch(): number {
+    const raw = Number(this.vaultData?.profile?.key_epoch);
+    return Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 1;
+  }
+
+  private async encryptForContact(text: string, contact: ContactRecord): Promise<string> {
+    if (!this.privateKey || !this.vaultData) throw new Error('Vault ist gesperrt.');
+    if (!contact.pubKeyB64) throw new Error('Kein Schlüssel für diesen Kontakt vorhanden.');
+    const senderKeyId = await computeSenderKeyId(this.vaultData.publicKeyB64);
+    return encryptPayloadV2(text, {
+      recipientPublicKeyB64: contact.pubKeyB64,
+      senderKeyId,
+      epoch: this.currentKeyEpoch()
+    });
+  }
+
+  private cachedLocalText(key: string, messageId: string): string | undefined {
+    if (!key || !messageId) return undefined;
+    const hit = this.cache.getMessages(key).find((m) => m.id === messageId);
+    return typeof hit?.localText === 'string' ? hit.localText : undefined;
+  }
+
+  /**
+   * Entschlüsselt v2-Envelopes (ephemeres ECDH + HKDF + AES-GCM) und weiterhin
+   * v1-Envelopes. Eigene v2-Nachrichten werden aus dem lokalen Klartext-Cache gelesen.
+   */
+  private async decryptFromContact(
+    payload: string | Record<string, unknown>,
+    contact: ContactRecord,
+    own: boolean,
+    localText?: string
+  ): Promise<string> {
+    if (!this.privateKey) throw new Error('Vault ist gesperrt.');
+    let obj: unknown = payload;
+    if (typeof payload === 'string') {
+      try {
+        obj = JSON.parse(payload);
+      } catch {
+        obj = null;
+      }
+    }
+    const isV2 = !!obj && typeof obj === 'object' && Number((obj as { v?: unknown }).v) === 2;
+    if (isV2) {
+      if (own) {
+        if (typeof localText === 'string' && localText.length > 0) return localText;
+        throw new Error('Eigene v2-Nachricht nicht lokal entschlüsselbar.');
+      }
+      const expectedSenderKeyId = await computeSenderKeyId(contact.pubKeyB64);
+      return decryptPayloadCompat(payload, { recipientPrivateKey: this.privateKey, expectedSenderKeyId });
+    }
+    const shared = await this.sharedKeyForContact(contact);
+    return decryptPayloadCompat(payload, { legacySharedKey: shared });
+  }
+
   private verificationStatus(contact: ContactRecord | undefined): 'verified' | 'changed' | 'unverified' | 'unavailable' {
     if (!contact || contact.isSupport || !contact.pubKeyB64) return 'unavailable';
     const v = this.vaultData?.verifications[contact.number];
@@ -1196,7 +1464,8 @@ export class SquallSession {
         username: p.username ? String(p.username) : undefined,
         displayName: p.display_name ? String(p.display_name) : null,
         bio: p.bio ? String(p.bio) : '',
-        avatarUrl: p.avatar_url ? String(p.avatar_url) : null,
+        userId: p.id ? String(p.id) : undefined,
+        avatarUpdatedAt: p.avatar_updated_at ? String(p.avatar_updated_at) : null,
         pubKeyB64: pub,
         shareProfile: !!p.share_profile,
         isBurner: !!p.isBurner
@@ -1228,7 +1497,8 @@ export class SquallSession {
       displayName: p.display_name ? String(p.display_name) : null,
       nickname: nickname ? nickname.slice(0, 80) : this.findContact(number)?.nickname ?? null,
       bio: p.bio ? String(p.bio) : '',
-      avatarUrl: p.avatar_url ? String(p.avatar_url) : null,
+      userId: p.id ? String(p.id) : undefined,
+      avatarUpdatedAt: p.avatar_updated_at ? String(p.avatar_updated_at) : null,
       pubKeyB64: pub,
       shareProfile: !!p.share_profile,
       isBurner: !!p.isBurner,
@@ -1298,7 +1568,10 @@ export class SquallSession {
     }
     contact.displayName = p.display_name ? String(p.display_name) : contact.displayName;
     contact.username = p.username ? String(p.username) : contact.username;
-    contact.avatarUrl = p.avatar_url ? String(p.avatar_url) : contact.avatarUrl;
+    if (p.id) contact.userId = String(p.id);
+    if (p.avatar_updated_at !== undefined) {
+      contact.avatarUpdatedAt = p.avatar_updated_at ? String(p.avatar_updated_at) : contact.avatarUpdatedAt;
+    }
     contact.bio = p.bio ? String(p.bio) : contact.bio;
     contact.shareProfile = !!p.share_profile;
     await this.saveVault();
@@ -1359,19 +1632,37 @@ export class SquallSession {
         const num = String(row?.contact_number || '').trim();
         if (!num || isSupportNumber(num)) continue;
         if (this.vaultData.hiddenContacts.includes(num)) continue;
-        if (this.findContact(num)) continue;
+        const existing = this.findContact(num);
+        // Bestehende Altkontakte ohne userId/avatarUpdatedAt werden nachgefüllt (Avatar-Anzeige).
+        if (existing && existing.userId && existing.avatarUpdatedAt !== undefined) continue;
         try {
           const res = await this.resolveProfile(num);
           if (!res.ok || !res.profile || res.profile.isSupport) continue;
           const pub = String(res.profile.public_key || '');
-          if (!pub || pub.length < 10) continue;
+          if (!pub || pub.length < 10) {
+            if (existing && existing.avatarUpdatedAt === undefined) {
+              existing.avatarUpdatedAt = null;
+              changed = true;
+            }
+            continue;
+          }
+          if (existing) {
+            if (res.profile.id) existing.userId = String(res.profile.id);
+            existing.avatarUpdatedAt = res.profile.avatar_updated_at ? String(res.profile.avatar_updated_at) : existing.avatarUpdatedAt ?? null;
+            if (res.profile.username) existing.username = String(res.profile.username);
+            if (res.profile.display_name) existing.displayName = String(res.profile.display_name);
+            if (res.profile.bio) existing.bio = String(res.profile.bio);
+            changed = true;
+            continue;
+          }
           this.vaultData.contacts.push({
             number: String(res.profile.number || num),
             username: res.profile.username ? String(res.profile.username) : undefined,
             displayName: res.profile.display_name ? String(res.profile.display_name) : null,
             nickname: row.nickname || null,
             bio: res.profile.bio ? String(res.profile.bio) : '',
-            avatarUrl: res.profile.avatar_url ? String(res.profile.avatar_url) : null,
+            userId: res.profile.id ? String(res.profile.id) : undefined,
+            avatarUpdatedAt: res.profile.avatar_updated_at ? String(res.profile.avatar_updated_at) : null,
             pubKeyB64: pub,
             shareProfile: !!res.profile.share_profile,
             isBurner: !!res.profile.isBurner
@@ -1445,7 +1736,7 @@ export class SquallSession {
     return { ok: true, snapshot: await this.getSnapshot() ?? undefined };
   }
 
-  private async handleIncomingGroupChat(message: ServerMessage, payload: ParsedPayload, contact: ContactRecord | null): Promise<void> {
+  private async handleIncomingGroupChat(message: ServerMessage, payload: ParsedPayload, _contact: ContactRecord | null): Promise<void> {
     if (!this.vaultData) return;
     const rawId = typeof payload.groupId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(payload.groupId) ? payload.groupId : `grp-${generate8DigitNumber()}`;
     const key = `grp:${rawId}`;
@@ -1488,16 +1779,10 @@ export class SquallSession {
     }
     if (changed) await this.saveVault();
     const settings = this.vaultData.settings;
-    const senderKnown = !!contact;
     const content = buildMessageNotification({
       chatType: 'group',
       chatKey: key,
-      titleName: group.name,
-      groupName: group.name,
-      senderKnown,
       messageId: message.id,
-      previewText: text,
-      previewEnabled: settings.messagePreview,
       unlocked: this.phase === 'unlocked',
       muted: settings.muteMessages,
       chatVisibleFocused: visibleFocused,
@@ -1516,23 +1801,32 @@ export class SquallSession {
   // ---------------------------------------------------------------------------
 
   private startWs(): void {
-    if (!this.vaultData?.accessToken) return;
-    this.ws.connect(this.vaultData.accessToken, {
-      onEvent: (event) => {
-        void this.handleWsEvent(event);
-      },
-      onStatus: (status) => {
-        this.host?.emitMain({ type: 'connection', status });
-        this.host?.updateTray();
-        if (status === 'connected') {
-          void this.fetchPendingSignals().catch(() => {});
-          void this.refreshChats().catch(() => {});
+    if (!this.api.token) return;
+    this.ws.connect(
+      async () => {
+        try {
+          return await this.api.requestWsTicket();
+        } catch {
+          return null;
         }
       },
-      onUnauthorized: () => {
-        void this.handleUnauthorized();
+      {
+        onEvent: (event) => {
+          void this.handleWsEvent(event);
+        },
+        onStatus: (status) => {
+          this.host?.emitMain({ type: 'connection', status });
+          this.host?.updateTray();
+          if (status === 'connected') {
+            void this.fetchPendingSignals().catch(() => {});
+            void this.refreshChats().catch(() => {});
+          }
+        },
+        onUnauthorized: () => {
+          void this.handleUnauthorized();
+        }
       }
-    });
+    );
   }
 
   private async handleWsEvent(event: Record<string, unknown>): Promise<void> {
@@ -1664,17 +1958,15 @@ export class SquallSession {
     if (!own && !contact) contact = (await this.ensureContactForNumber(peer, true)) ?? undefined;
     let plaintext: string | null = null;
     let parsed: ParsedPayload | null = null;
-    let decryptError = false;
     if (contact) {
       try {
-        const key = await this.sharedKeyForContact(contact);
-        plaintext = await decryptPayload(message.encrypted_payload, key);
+        const localText = own ? this.cachedLocalText(peer, message.id) : undefined;
+        plaintext = await this.decryptFromContact(message.encrypted_payload, contact, own, localText);
         parsed = parsePayload(plaintext);
       } catch {
-        decryptError = true;
+        plaintext = null;
+        parsed = null;
       }
-    } else {
-      decryptError = true;
     }
 
     if (parsed?.type === 'call-signal' && !own) {
@@ -1694,7 +1986,6 @@ export class SquallSession {
     const key = peer;
     this.cache.upsertMessage(key, message);
     this.saveCacheSoon();
-    const view = await this.buildMessageView(message, key, own, contact, parsed, plaintext, decryptError);
 
     if (own) {
       this.host?.emitMain({ type: 'refresh', scope: 'history', peer: key });
@@ -1713,15 +2004,10 @@ export class SquallSession {
     }
 
     const settings = this.vaultData.settings;
-    const titleName = displayNameForContact(contact, peer);
     const content = buildMessageNotification({
       chatType: 'direct',
       chatKey: key,
-      titleName,
-      senderKnown: !!contact,
       messageId: message.id,
-      previewText: this.previewForView(view),
-      previewEnabled: settings.messagePreview,
       unlocked: this.phase === 'unlocked',
       muted: settings.muteMessages,
       chatVisibleFocused: visibleFocused,
@@ -1882,8 +2168,7 @@ export class SquallSession {
         if (!contact) continue;
         let plaintext: string;
         try {
-          const key = await this.sharedKeyForContact(contact);
-          plaintext = await decryptPayload(message.encrypted_payload, key);
+          plaintext = await this.decryptFromContact(message.encrypted_payload, contact, false);
         } catch {
           continue;
         }
@@ -1980,7 +2265,8 @@ export class SquallSession {
         type: 'direct',
         name: contact?.nickname || contact?.displayName || contact?.username || (typeof peer.display_name === 'string' && peer.display_name) || (typeof peer.username === 'string' && peer.username) || String(peer.main_number || key),
         number: key,
-        avatarUrl: contact?.avatarUrl || (typeof peer.avatar_url === 'string' ? peer.avatar_url : null),
+        userId: contact?.userId || (peer.id ? String(peer.id) : undefined),
+        avatarUpdatedAt: contact?.avatarUpdatedAt || (typeof peer.avatar_updated_at === 'string' ? peer.avatar_updated_at : null),
         verified: this.verificationStatus(contact),
         lastMessage: last?.message,
         lastMessageAt: Math.max(last?.timestamp || 0, chat.last_message_at ? Date.parse(chat.last_message_at) : 0) || undefined,
@@ -2001,7 +2287,8 @@ export class SquallSession {
         type: 'direct',
         name: displayNameForContact(contact, contact.number),
         number: contact.number,
-        avatarUrl: contact.avatarUrl || null,
+        userId: contact.userId,
+        avatarUpdatedAt: contact.avatarUpdatedAt || null,
         verified: this.verificationStatus(contact),
         lastMessage: last?.message,
         lastMessageAt: last?.timestamp,
@@ -2072,10 +2359,10 @@ export class SquallSession {
     const contact = this.findContact(key);
     if (!contact) return { timestamp, message: { text: 'Neue Nachricht', timestamp, kind: 'text' } };
     try {
-      const shared = await this.sharedKeyForContact(contact);
-      const plaintext = await decryptPayload(last.encrypted_payload, shared);
-      const parsed = parsePayload(plaintext);
       const own = last.sender_id === this.vaultData?.user.id;
+      const localText = own && typeof last.localText === 'string' ? last.localText : undefined;
+      const plaintext = await this.decryptFromContact(last.encrypted_payload, contact, own, localText);
+      const parsed = parsePayload(plaintext);
       const view = await this.buildMessageView(last, key, own, contact, parsed, plaintext, false);
       return { timestamp, message: { text: this.previewForView(view), timestamp, kind: view.kind } };
     } catch {
@@ -2147,8 +2434,8 @@ export class SquallSession {
       let error = false;
       if (contact) {
         try {
-          const key = await this.sharedKeyForContact(contact);
-          plaintext = await decryptPayload(msg.encrypted_payload, key);
+          const localText = own ? this.cachedLocalText(peer, msg.id) : undefined;
+          plaintext = await this.decryptFromContact(msg.encrypted_payload, contact, own, localText);
           parsed = parsePayload(plaintext);
         } catch {
           error = true;
@@ -2258,14 +2545,13 @@ export class SquallSession {
     if (contact.isSupport) return { ok: false, error: 'Der Support ist kein Chatpartner.' };
     const sender = this.resolveSenderNumber(senderNumber);
     try {
-      const shared = await this.sharedKeyForContact(contact);
-      const encrypted = await encryptPayload(text, shared, this.vaultData.settings.padding);
+      const encrypted = await this.encryptForContact(text, contact);
       const stored = await this.api.request<ServerMessage>('/api/messages', {
         method: 'POST',
         body: { sender_number: sender, recipient_number: contact.number, encrypted_payload: encrypted }
       });
       if (stored?.id) {
-        this.cache.upsertMessage(contact.number, stored);
+        this.cache.upsertMessage(contact.number, { ...stored, localText: text });
         this.saveCacheSoon();
         const view = await this.buildMessageView(stored, contact.number, true, contact, null, text, false);
         if (viewOnce) view.viewOnce = true;
@@ -2297,8 +2583,7 @@ export class SquallSession {
       const contact = this.findContact(memberNumber) || (await this.ensureContactForNumber(memberNumber, true));
       if (!contact || contact.isSupport) continue;
       try {
-        const key = await this.sharedKeyForContact(contact);
-        const encrypted = await encryptPayload(payload, key, this.vaultData.settings.padding);
+        const encrypted = await this.encryptForContact(payload, contact);
         await this.api.request('/api/messages', {
           method: 'POST',
           body: { sender_number: sender, recipient_number: memberNumber, encrypted_payload: encrypted }
@@ -2356,7 +2641,7 @@ export class SquallSession {
     if (isSupportNumber(peer) || peer === 'support') return { ok: false, error: 'Der Support ist kein Chatpartner.' };
     if (peer.startsWith('grp:')) return { ok: false, error: 'Dateien und Sprachnachrichten werden in Gruppen nicht unterstützt.' };
     if (bytes.length === 0) return { ok: false, error: 'Datei ist leer.' };
-    if (bytes.length > MAX_PLAINTEXT_UPLOAD_BYTES) return { ok: false, error: 'Datei ist zu groß (max. 25 MB).' };
+    if (sqf1PaddedLength(bytes.length) + 28 > MAX_UPLOAD_BYTES) return { ok: false, error: 'Datei ist zu groß (max. 25 MB).' };
     const contact = this.findContact(peer) || (await this.ensureContactForNumber(peer, true));
     if (!contact) return { ok: false, error: 'Kontakt nicht gefunden.' };
     const sender = this.resolveSenderNumber(senderNumber);
@@ -2368,14 +2653,15 @@ export class SquallSession {
         this.host?.emitMain({ type: 'transfer', direction: 'upload', percent, name: fileName });
       });
       const payload = buildPayload(upload);
-      const encryptedPayload = await encryptPayload(JSON.stringify(payload), shared, this.vaultData.settings.padding);
+      const payloadText = JSON.stringify(payload);
+      const encryptedPayload = await this.encryptForContact(payloadText, contact);
       const stored = await this.api.request<ServerMessage>('/api/messages', {
         method: 'POST',
         body: { sender_number: sender, recipient_number: contact.number, encrypted_payload: encryptedPayload }
       });
-      this.cache.upsertMessage(contact.number, stored);
+      this.cache.upsertMessage(contact.number, { ...stored, localText: payloadText });
       this.saveCacheSoon();
-      const view = await this.buildMessageView(stored, contact.number, true, contact, payload as ParsedPayload, JSON.stringify(payload), false);
+      const view = await this.buildMessageView(stored, contact.number, true, contact, payload as ParsedPayload, payloadText, false);
       this.host?.emitMain({ type: 'refresh', scope: 'chats' });
       this.host?.emitMain({ type: 'refresh', scope: 'history', peer: contact.number });
       return { ok: true, message: view, conversationKey: contact.number };
@@ -2461,14 +2747,13 @@ export class SquallSession {
     if (!contact) return { ok: false, error: 'Kontakt nicht gefunden.' };
     const sender = this.resolveSenderNumber(senderNumber);
     try {
-      const shared = await this.sharedKeyForContact(contact);
       const payloadText = JSON.stringify(payload);
-      const encrypted = await encryptPayload(payloadText, shared, this.vaultData.settings.padding);
+      const encrypted = await this.encryptForContact(payloadText, contact);
       const stored = await this.api.request<ServerMessage>('/api/messages', {
         method: 'POST',
         body: { sender_number: sender, recipient_number: contact.number, encrypted_payload: encrypted }
       });
-      this.cache.upsertMessage(contact.number, stored);
+      this.cache.upsertMessage(contact.number, { ...stored, localText: payloadText });
       this.saveCacheSoon();
       const view = await this.buildMessageView(stored, contact.number, true, contact, payload as ParsedPayload, payloadText, false);
       this.host?.emitMain({ type: 'refresh', scope: 'chats' });
@@ -2671,7 +2956,7 @@ export class SquallSession {
     }
     if (!st.isFile()) throw new Error('Nur reguläre Dateien werden unterstützt.');
     if (st.size <= 0) throw new Error('Die Datei ist leer.');
-    if (st.size > MAX_PLAINTEXT_UPLOAD_BYTES) throw new Error('Datei ist zu groß (max. 25 MB).');
+    if (sqf1PaddedLength(st.size) + 28 > MAX_UPLOAD_BYTES) throw new Error('Datei ist zu groß (max. 25 MB).');
     const bytes = new Uint8Array(readFileSync(resolved));
     return {
       path: resolved,
@@ -2695,8 +2980,7 @@ export class SquallSession {
     const contact = this.findContact(peer);
     if (!contact) return { ok: false, error: 'Kontakt nicht gefunden.' };
     try {
-      const shared = await this.sharedKeyForContact(contact);
-      const envelope = await encryptPayload(text, shared, this.vaultData.settings.padding);
+      const envelope = await this.encryptForContact(text, contact);
       const out = stegoEncodePixels(rgba, envelope);
       return { ok: true, rgba: out };
     } catch (e) {
@@ -2711,31 +2995,10 @@ export class SquallSession {
     try {
       const envelope = stegoDecodePixels(rgba);
       if (!envelope) return { ok: true, text: null };
-      const shared = await this.sharedKeyForContact(contact);
-      const text = await decryptPayload(envelope, shared);
+      const text = await this.decryptFromContact(envelope, contact, false);
       return { ok: true, text };
     } catch {
       return { ok: true, text: null };
-    }
-  }
-
-  async fetchImage(rawUrl: string): Promise<{ ok: boolean; dataUrl?: string; error?: string }> {
-    const url = validateHttp(String(rawUrl || ''));
-    if (!url) return { ok: false, error: 'Ungültige Bild-URL.' };
-    const cacheKey = url.toString();
-    const cached = this.imageCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < 30 * 60 * 1000) return { ok: true, dataUrl: cached.dataUrl };
-    try {
-      const img = await fetchRemoteImage(cacheKey);
-      const dataUrl = `data:${img.contentType};base64,${Buffer.from(img.bytes).toString('base64')}`;
-      if (this.imageCache.size > 120) {
-        const oldest = this.imageCache.keys().next().value;
-        if (oldest) this.imageCache.delete(oldest);
-      }
-      this.imageCache.set(cacheKey, { at: Date.now(), dataUrl });
-      return { ok: true, dataUrl };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : 'Bild konnte nicht geladen werden.' };
     }
   }
 
@@ -2755,19 +3018,12 @@ export class SquallSession {
         site_name: data.site_name ? String(data.site_name) : undefined,
         title: data.title ? String(data.title) : undefined,
         description: data.description ? String(data.description) : undefined,
-        image: data.image ? String(data.image) : null,
-        favicon: data.favicon ? String(data.favicon) : null,
+        image: null,
+        favicon: null,
         type: data.type ? String(data.type) : undefined,
+        // Keine externen Bildabrufe: Vorschaubilder werden nicht clientseitig geladen.
         imageBytes: null
       };
-      if (result.image) {
-        try {
-          const img = await fetchRemoteImage(result.image);
-          result.imageBytes = img.bytes;
-        } catch {
-          result.imageBytes = null;
-        }
-      }
       if (this.linkPreviewCache.size > 60) {
         const oldest = this.linkPreviewCache.keys().next().value;
         if (oldest) this.linkPreviewCache.delete(oldest);
@@ -2951,28 +3207,98 @@ export class SquallSession {
   // Support / Admin
   // ---------------------------------------------------------------------------
 
+  private async resolveSupportPublicKey(): Promise<{ status: 'ok'; publicKey: string } | { status: 'missing' } | { status: 'error' }> {
+    try {
+      const profile = await this.api.request<Record<string, unknown>>(`/api/profiles/resolve?number=${SUPPORT_NUMBER}`);
+      const publicKey = typeof profile?.public_key === 'string' ? profile.public_key : '';
+      if (!publicKey || publicKey.length < 10) return { status: 'missing' };
+      return { status: 'ok', publicKey };
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 400)) return { status: 'missing' };
+      return { status: 'error' };
+    }
+  }
+
   async createSupportTicket(input: { subject: string; category: string; message: string }): Promise<{ ok: boolean; ticket?: SupportTicket; error?: string }> {
     if (this.phase !== 'unlocked' || !this.vaultData) return { ok: false, error: 'Vault ist gesperrt.' };
     if (!input.subject.trim() || !input.message.trim()) return { ok: false, error: 'Betreff und Nachricht sind erforderlich.' };
     if (input.subject.length > 120) return { ok: false, error: 'Betreff darf maximal 120 Zeichen lang sein.' };
     if (input.message.length > 5000) return { ok: false, error: 'Die Nachricht darf maximal 5000 Zeichen lang sein.' };
     if (input.category.length > 40) return { ok: false, error: 'Ungültige Kategorie.' };
+    const subject = input.subject.trim();
+    const message = input.message.trim();
+    const category = input.category || 'Allgemein';
     try {
+      let body: Record<string, unknown>;
+      let encryptedPayload: string | null = null;
+      const support = await this.resolveSupportPublicKey();
+      if (support.status === 'error') {
+        return { ok: false, error: 'Support-Schlüssel konnte nicht geladen werden. Bitte erneut versuchen.' };
+      }
+      if (support.status === 'ok') {
+        // Ticket-Inhalt Ende-zu-Ende an den Support-Public-Key (Profil 11111111) verschlüsseln.
+        const payload = JSON.stringify({
+          type: 'support_ticket',
+          subject,
+          category,
+          message,
+          created_at: new Date().toISOString()
+        });
+        const senderKeyId = await computeSenderKeyId(this.vaultData.publicKeyB64);
+        encryptedPayload = await encryptPayloadV2(payload, {
+          recipientPublicKeyB64: support.publicKey,
+          senderKeyId,
+          epoch: this.currentKeyEpoch()
+        });
+        body = { category, encrypted_payload: encryptedPayload };
+      } else {
+        // Nur wenn kein Support-Public-Key existiert, greift der Server-Fallback auf Klartext-Tickets.
+        body = { subject, category, message };
+      }
       const res = await this.api.request<{ success?: boolean; ticket?: SupportTicket }>('/api/support/tickets', {
         method: 'POST',
-        body: { subject: input.subject.trim(), category: input.category, message: input.message.trim() }
+        body
       });
-      return { ok: true, ticket: res?.ticket };
+      const ticket = res?.ticket ? { ...res.ticket } : undefined;
+      if (ticket && encryptedPayload) {
+        ticket.encrypted = true;
+        ticket.encrypted_payload = encryptedPayload;
+      }
+      const key = ticket ? String(ticket.id || ticket.ticket_ref || '') : '';
+      if (key && encryptedPayload) {
+        this.vaultData.localSupportTickets = {
+          ...(this.vaultData.localSupportTickets || {}),
+          [key]: { subject, category, message }
+        };
+        await this.saveVault();
+      }
+      return { ok: true, ticket };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : 'Ticket konnte nicht gesendet werden.' };
     }
   }
 
   async getSupportTickets(): Promise<{ ok: boolean; tickets?: SupportTicket[]; error?: string }> {
-    if (this.phase !== 'unlocked') return { ok: false, error: 'Vault ist gesperrt.' };
+    if (this.phase !== 'unlocked' || !this.vaultData) return { ok: false, error: 'Vault ist gesperrt.' };
     try {
       const rows = await this.api.request<SupportTicket[]>('/api/support/tickets');
-      return { ok: true, tickets: Array.isArray(rows) ? rows : [] };
+      const local = this.vaultData.localSupportTickets || {};
+      const tickets = (Array.isArray(rows) ? rows : []).map((row) => {
+        const copy: SupportTicket = { ...row };
+        const encrypted = !!(copy.encrypted_payload || copy.encrypted);
+        const cached = local[String(copy.id || copy.ticket_ref || '')] || (copy.ticket_ref ? local[String(copy.ticket_ref)] : undefined);
+        copy.encrypted = encrypted || !!cached;
+        copy.ticket_ref = copy.ticket_ref || copy.id;
+        if (encrypted && cached) {
+          copy.subject = cached.subject;
+          copy.category = cached.category;
+          copy.message = cached.message;
+        }
+        delete (copy as unknown as Record<string, unknown>).user_number;
+        delete (copy as unknown as Record<string, unknown>).user_id;
+        return copy;
+      });
+      return { ok: true, tickets };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : 'Tickets konnten nicht geladen werden.' };
     }
@@ -3042,16 +3368,29 @@ export class SquallSession {
 
   async adminSupportTickets(): Promise<{ ok: boolean; data?: SupportTicket[]; error?: string }> {
     const res = await this.adminRequest<SupportTicket[]>('/api/admin/support/tickets');
-    return { ok: res.ok, data: Array.isArray(res.data) ? res.data : [], error: res.error };
+    const data = (Array.isArray(res.data) ? res.data : []).map((row) => {
+      const copy: SupportTicket = { ...row };
+      const encrypted = !!(copy.encrypted_payload || copy.encrypted);
+      copy.encrypted = encrypted;
+      copy.ticket_ref = copy.ticket_ref || copy.id;
+      if (encrypted) {
+        delete copy.subject;
+        delete copy.message;
+      }
+      delete (copy as unknown as Record<string, unknown>).user_number;
+      delete (copy as unknown as Record<string, unknown>).user_id;
+      return copy;
+    });
+    return { ok: res.ok, data, error: res.error };
   }
 
-  async adminUpdateTicket(input: { ticketId?: string; userNumber?: string; status?: 'open' | 'in_progress' | 'resolved'; replyMessage?: string }): Promise<{ ok: boolean; error?: string }> {
-    if (!input.ticketId && !input.userNumber) return { ok: false, error: 'ticket_id oder user_number erforderlich.' };
+  async adminUpdateTicket(input: { ticketId?: string; ticketRef?: string; status?: 'open' | 'in_progress' | 'resolved'; replyMessage?: string }): Promise<{ ok: boolean; error?: string }> {
+    if (!input.ticketId && !input.ticketRef) return { ok: false, error: 'ticket_id oder ticket_ref erforderlich.' };
     const res = await this.adminRequest('/api/admin/support/tickets', {
       method: 'PATCH',
       body: {
         ...(input.ticketId ? { ticket_id: input.ticketId } : {}),
-        ...(input.userNumber ? { user_number: input.userNumber } : {}),
+        ...(input.ticketRef ? { ticket_ref: input.ticketRef } : {}),
         ...(input.status ? { status: input.status } : {}),
         ...(input.replyMessage ? { reply_message: input.replyMessage } : {})
       }
@@ -3146,6 +3485,53 @@ export class SquallSession {
   // Calls
   // ---------------------------------------------------------------------------
 
+  private startTurnRefresh(): void {
+    this.stopTurnRefresh();
+    this.iceTimer = setInterval(() => {
+      if (this.phase === 'unlocked') void this.refreshTurnCredentials(true).catch(() => {});
+    }, TURN_REFRESH_MS);
+  }
+
+  private stopTurnRefresh(): void {
+    if (this.iceTimer) {
+      clearInterval(this.iceTimer);
+      this.iceTimer = null;
+    }
+  }
+
+  private resetIceConfig(): void {
+    this.iceConfig = { iceServers: [], iceTransportPolicy: 'all', relayRecommended: false };
+    this.iceFetchedAt = 0;
+    this.iceFetchPromise = null;
+  }
+
+  async refreshTurnCredentials(force = false, nowMs = Date.now()): Promise<void> {
+    if (this.phase !== 'unlocked') return;
+    if (!force && this.iceFetchedAt > 0 && nowMs - this.iceFetchedAt < TURN_REFRESH_MS) return;
+    if (this.iceFetchPromise) return this.iceFetchPromise;
+    this.iceFetchPromise = (async () => {
+      try {
+        const raw = await this.api.request<Record<string, unknown>>('/api/turn-credentials');
+        this.iceConfig = sanitizeIceConfig(raw);
+        this.iceFetchedAt = Date.now();
+      } finally {
+        this.iceFetchPromise = null;
+      }
+    })();
+    return this.iceFetchPromise;
+  }
+
+  getIceConfig(): IceConfig {
+    if (this.phase === 'unlocked' && (this.iceFetchedAt === 0 || Date.now() - this.iceFetchedAt >= TURN_REFRESH_MS)) {
+      if (!this.iceFetchPromise) void this.refreshTurnCredentials(true).catch(() => {});
+    }
+    return {
+      iceServers: this.iceConfig.iceServers.map((server) => ({ ...server })),
+      iceTransportPolicy: this.iceConfig.iceTransportPolicy,
+      relayRecommended: this.iceConfig.relayRecommended
+    };
+  }
+
   private async ensureContactForSignal(sender: string): Promise<ContactRecord | null> {
     return this.ensureContactForNumber(sender, true);
   }
@@ -3163,8 +3549,7 @@ export class SquallSession {
       data
     });
     try {
-      const shared = await this.sharedKeyForContact(contact);
-      const encrypted = await encryptPayload(payload, shared, this.vaultData.settings.padding);
+      const encrypted = await this.encryptForContact(payload, contact);
       await this.api.request('/api/messages', {
         method: 'POST',
         body: {
@@ -3182,6 +3567,8 @@ export class SquallSession {
 
   async startCall(input: { callType: 'audio' | 'video'; peer?: string; groupId?: string }): Promise<{ ok: boolean; error?: string }> {
     if (this.phase !== 'unlocked' || !this.vaultData) return { ok: false, error: 'Vault ist gesperrt.' };
+    // ICE-Zugangsdaten vor jedem Anrufstart erneuern (best effort).
+    await this.refreshTurnCredentials(true).catch(() => {});
     if (input.groupId) {
       const group = this.vaultData.groups.find((g) => g.id === input.groupId);
       if (!group) return { ok: false, error: 'Gruppe nicht gefunden.' };
