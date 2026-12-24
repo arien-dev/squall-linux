@@ -1,14 +1,12 @@
 name: Build Linux AppImage
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -41,16 +39,27 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Build
-        run: npm run build
-
       - name: Build AppImage and checksum
-        run: npm run dist:linux
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run dist:linux -- --publish never
 
       - name: Verify checksum
         run: |
           cd release
           for f in *.sha256; do sha256sum -c "$f"; done
+       
+      - name: Signature
+        if: success()
+        run: echo "made with love by arien-dev"   
+
+      - name: Attach AppImage to Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.AppImage
+            release/*.sha256
 
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4
